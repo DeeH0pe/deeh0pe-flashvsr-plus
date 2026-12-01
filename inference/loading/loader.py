@@ -2,10 +2,10 @@ from __future__ import annotations
 
 import torch
 
-from model_io import load_model_checkpoint
-from inference.config import InferenceConfig
-from inference.decoders import build_decoder
-from models import (
+from ...model_io import load_model_checkpoint
+from ...inference.config import InferenceConfig
+from ...inference.decoders import build_decoder
+from ...models import (
     BlockReplacementConfig,
     FlashVSRModelConfig,
     LQProjectionConfig,
@@ -67,13 +67,13 @@ def _build_decoder_module(config: InferenceConfig, paths: ModelPaths, factories:
         checkpoint = str(require_path(paths.vae, "VAE"))
         if factories.vae is not None:
             return factories.vae(checkpoint)
-        from models import build_vae
+        from ...models import build_vae
 
         return build_vae("wan", checkpoint)
     if factories.tiny_decoder is not None:
         module = factories.tiny_decoder(config.decoder, paths.tiny_decoder)
     else:
-        from inference.decoders.tiny_model import build_tcdecoder
+        from ...inference.decoders.tiny_model import build_tcdecoder
 
         module = build_tcdecoder(
             new_channels=list(config.decoder.tiny_channels),

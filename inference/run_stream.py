@@ -5,12 +5,12 @@ from pathlib import Path
 
 import torch
 
-from inference import (
+from ..inference import (
     InferenceRequest,
     build_inference_pipeline,
 )
-from inference.console import print_banner, print_stage
-from inference.presets import INFERENCE_MODES, model_paths_for_mode, stream_config_for_mode
+from ..inference.console import print_banner, print_stage
+from ..inference.presets import INFERENCE_MODES, model_paths_for_mode, stream_config_for_mode
 
 
 def parse_args() -> argparse.Namespace:

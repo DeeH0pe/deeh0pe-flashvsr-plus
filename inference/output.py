@@ -6,9 +6,12 @@ from pathlib import Path
 import subprocess
 from typing import Any
 
-import cv2
-import imageio.v2 as imageio
-import imageio_ffmpeg
+try:  # only needed to write video files (CLI)
+    import cv2
+    import imageio.v2 as imageio
+    import imageio_ffmpeg
+except ImportError:
+    cv2 = imageio = imageio_ffmpeg = None
 import numpy as np
 import torch
 

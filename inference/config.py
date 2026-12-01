@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 
-from models import (
+from ..models import (
     AttentionConfig,
     CausalAttentionConfig,
     SlidingAttentionConfig,

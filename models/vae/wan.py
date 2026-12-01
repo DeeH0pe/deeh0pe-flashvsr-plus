@@ -10,7 +10,7 @@ import torch.nn as nn
 import torch.nn.functional as F
 
 try:
-    from model_io import load_checkpoint_file, normalize_key
+    from ...model_io import load_checkpoint_file, normalize_key
 except ModuleNotFoundError:
     from ...model_io import load_checkpoint_file, normalize_key
 

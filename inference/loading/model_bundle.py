@@ -6,7 +6,7 @@ from typing import Callable, Protocol
 
 import torch
 
-from inference.decoders import Decoder
+from ...inference.decoders import Decoder
 
 
 class Scheduler(Protocol):

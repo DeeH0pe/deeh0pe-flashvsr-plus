@@ -9,6 +9,7 @@ import torch.nn.functional as F
 
 SUPPORTED_KERNELS = {
     "auto",
+    "comfy",
     "sdpa",
     "flash_attn2",
     "flash_attn3",
@@ -27,6 +28,7 @@ def _optional_module(name: str):
 
 def attention_kernel_status() -> dict[str, bool]:
     return {
+        "comfy": _optional_module("comfy.ldm.modules.attention") is not None,
         "sdpa": True,
         "flash_attn2": _optional_module("flash_attn") is not None,
         "flash_attn3": _optional_module("flash_attn_interface") is not None,
@@ -137,6 +139,51 @@ def _run_block_sparse(
     return output.reshape(batch, query_tokens, heads, head_dim).transpose(1, 2)
 
 
+# Upper bound for gathered key/value elements per comfy sparse launch.
+COMFY_SPARSE_GATHER_ELEMENTS = 1 << 28
+
+
+def _comfy_attention(q, k, v, mask=None):
+    attention = _optional_module("comfy.ldm.modules.attention")
+    if attention is None:
+        raise ImportError("attention kernel 'comfy' requires running inside ComfyUI")
+    return attention.optimized_attention(
+        q, k, v, q.shape[1], mask=mask, skip_reshape=True, skip_output_reshape=True
+    )
+
+
+def _run_comfy_block_sparse(q, k, v, block_mask, block_token_size):
+    """Exact block-sparse attention as dense ComfyUI attention batches.
+
+    Query blocks are bucketed by how many key blocks they select, so each
+    bucket is a mask-free [rows, tokens, count * tokens] attention call.
+    """
+    batch, heads, query_tokens, head_dim = q.shape
+    key_tokens = k.shape[2]
+    query_blocks, key_blocks = block_mask.shape[-2:]
+    if query_tokens != query_blocks * block_token_size or key_tokens != key_blocks * block_token_size:
+        raise ValueError("comfy block-sparse attention requires whole token blocks")
+    q_rows = q.reshape(batch * heads * query_blocks, block_token_size, head_dim)
+    k_blocks = k.reshape(batch * heads, key_blocks, block_token_size, head_dim)
+    v_blocks = v.reshape(batch * heads, key_blocks, block_token_size, head_dim)
+    mask = block_mask.reshape(batch * heads * query_blocks, key_blocks)
+    counts = mask.sum(dim=-1)
+    output = torch.empty_like(q_rows)
+    for count in torch.unique(counts).tolist():
+        rows = (counts == count).nonzero().squeeze(1)
+        key_index = mask[rows].nonzero()[:, 1].view(-1, count)
+        chunk = max(COMFY_SPARSE_GATHER_ELEMENTS // (count * block_token_size * head_dim), 1)
+        for start in range(0, rows.shape[0], chunk):
+            row = rows[start:start + chunk]
+            pair = row.div(query_blocks, rounding_mode="floor")[:, None]
+            index = key_index[start:start + chunk]
+            k_sel = k_blocks[pair, index].view(-1, 1, count * block_token_size, head_dim)
+            v_sel = v_blocks[pair, index].view(-1, 1, count * block_token_size, head_dim)
+            out = _comfy_attention(q_rows[row].unsqueeze(1), k_sel, v_sel)
+            output[row] = out.squeeze(1)
+    return output.view(batch, heads, query_tokens, head_dim)
+
+
 def run_attention(
     q: torch.Tensor,
     k: torch.Tensor,
@@ -164,6 +211,8 @@ def run_attention(
 
     has_mask = token_mask is not None or block_mask is not None
     cuda_half = q.is_cuda and q.dtype in {torch.float16, torch.bfloat16}
+    if kernel == "auto" and _optional_module("comfy.ldm.modules.attention") is not None:
+        kernel = "comfy"
     if kernel == "auto":
         if (
             block_mask is not None
@@ -204,6 +253,14 @@ def run_attention(
         # block_sparse_attn consumes the compact [B,H,Q_blocks,K_blocks]
         # layout directly. Each entry represents one 128-token window.
         return _run_block_sparse(q, k, v, block_mask)
+
+    if kernel == "comfy":
+        if block_mask is not None:
+            return _run_comfy_block_sparse(q, k, v, block_mask.bool(), block_token_size)
+        if token_mask is not None:
+            # ComfyUI attention takes additive or boolean masks of [B,H,Q,K].
+            return _comfy_attention(q, k, v, mask=token_mask)
+        return _comfy_attention(q, k, v)
 
     if kernel == "triton_block_sparse":
         raise ValueError(

@@ -2,13 +2,16 @@ from __future__ import annotations
 
 from pathlib import Path
 
-import cv2
+try:
+    import cv2
+except ImportError:  # only needed to read video files (CLI)
+    cv2 = None
 import numpy as np
 import torch
 import torch.nn.functional as F
 from PIL import Image
 
-from inference.request import InferenceRequest
+from ...inference.request import InferenceRequest
 
 
 def _resize_tensor_video(value: torch.Tensor, height: int, width: int) -> torch.Tensor:

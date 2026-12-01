@@ -5,14 +5,14 @@ import tempfile
 from pathlib import Path
 from typing import Callable
 
-from inference.config import TEMPORAL_DOWNSAMPLE, InferenceConfig
-from inference.loading import ComponentFactories, ModelBundle, ModelPaths, build_model_bundle
-from inference.output import (
+from ..inference.config import TEMPORAL_DOWNSAMPLE, InferenceConfig
+from ..inference.loading import ComponentFactories, ModelBundle, ModelPaths, build_model_bundle
+from ..inference.output import (
     IncrementalVideoWriter,
     mux_source_audio,
     save_tensor_video,
 )
-from inference.preprocessing import (
+from ..inference.preprocessing import (
     expand_for_temporal_compression,
     load_lq_video,
     iter_lq_video,
@@ -20,10 +20,10 @@ from inference.preprocessing import (
     TemporalVideoStream,
     merge_temporal_output,
 )
-from inference.postprocessing import WaveletColorCorrector
-from inference.request import InferenceRequest, InferenceResult
-from inference.runners import StreamRunner
-from inference.randomness import set_inference_seed
+from ..inference.postprocessing import WaveletColorCorrector
+from ..inference.request import InferenceRequest, InferenceResult
+from ..inference.runners import StreamRunner
+from ..inference.randomness import set_inference_seed
 
 
 class FlashVSRInferencePipeline:
@@ -47,6 +47,7 @@ class FlashVSRInferencePipeline:
         request: InferenceRequest | None = None,
         *,
         progress: Callable[[str], None] | None = None,
+        step: Callable[[], None] | None = None,
         video_preset: str = "veryfast",
         **kwargs,
     ) -> InferenceResult:
@@ -108,7 +109,7 @@ class FlashVSRInferencePipeline:
             )
         try:
             output = self.runner.run(
-                model_input, request.context, progress=progress,
+                model_input, request.context, progress=progress, step=step,
                 segment_writer=writer,
                 output_frame_limit=(expansion.source_frames if writer is not None and expansion is not None else None),
             )

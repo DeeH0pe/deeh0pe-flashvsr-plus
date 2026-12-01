@@ -4,11 +4,11 @@ from typing import Callable
 
 import torch
 
-from inference.config import TEMPORAL_DOWNSAMPLE
-from inference.preprocessing import TemporalVideoStream, repeat_last_frame, truncate_video_frames
-from inference.streaming import StreamState
-from inference.streaming.memory_policy import choose_stream_cache_offload
-from inference.postprocessing import WaveletColorCorrector
+from ...inference.config import TEMPORAL_DOWNSAMPLE
+from ...inference.preprocessing import TemporalVideoStream, repeat_last_frame, truncate_video_frames
+from ...inference.streaming import StreamState
+from ...inference.streaming.memory_policy import choose_stream_cache_offload
+from ...inference.postprocessing import WaveletColorCorrector
 
 from .base import BaseRunner, RunnerOutput
 
@@ -139,6 +139,7 @@ class StreamRunner(BaseRunner):
         context: torch.Tensor | None,
         *,
         progress: Callable[[str], None] | None = None,
+        step: Callable[[], None] | None = None,
         segment_writer=None,
         output_frame_limit: int | None = None,
     ) -> RunnerOutput:
@@ -340,6 +341,8 @@ class StreamRunner(BaseRunner):
                         input_stream.release_before(stop)
                     del segment, decoded, decoder_lq, reference, segment_video
                 state.chunk_index = process_index + 1
+                if step is not None:
+                    step()
             if input_stream is not None:
                 frames = input_stream.expanded_frames
                 source_frames = frames

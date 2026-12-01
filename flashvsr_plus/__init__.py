@@ -4,7 +4,7 @@ The implementation remains in the existing ``inference`` package so current
 module and CLI entry points continue to work unchanged.
 """
 
-from inference import (
+from ..inference import (
     ColorCorrectionConfig,
     DecoderConfig,
     FlashVSRInferencePipeline,

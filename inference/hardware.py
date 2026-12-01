@@ -32,6 +32,7 @@ class HardwareCapabilities:
 
     def supports(self, kernel: str) -> bool:
         return {
+            "comfy": _installed("comfy"),
             "sdpa": True,
             "flash_attn2": self.cuda and self.flash_attn2,
             "flash_attn3": self.cuda and self.flash_attn3,

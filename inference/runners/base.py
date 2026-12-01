@@ -4,8 +4,8 @@ from dataclasses import dataclass
 
 import torch
 
-from inference.config import INPUT_MULTIPLE, TEMPORAL_DOWNSAMPLE, InferenceConfig
-from inference.loading import ModelBundle, dtype_from_name
+from ...inference.config import INPUT_MULTIPLE, TEMPORAL_DOWNSAMPLE, InferenceConfig
+from ...inference.loading import ModelBundle, dtype_from_name
 
 
 @dataclass

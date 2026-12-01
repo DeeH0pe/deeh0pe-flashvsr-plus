@@ -116,6 +116,7 @@ class AttentionConfig:
         self.kernel = aliases.get(self.kernel, self.kernel)
         if self.kernel not in {
             "auto",
+            "comfy",
             "sdpa",
             "flash_attn2",
             "flash_attn3",

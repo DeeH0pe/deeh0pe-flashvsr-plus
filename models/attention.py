@@ -349,15 +349,18 @@ class CrossAttention(nn.Module):
         self.norm_q = RMSNorm(dim, eps)
         self.norm_k = RMSNorm(dim, eps)
 
-    def forward(self, x: torch.Tensor, context: torch.Tensor, context_mask: torch.Tensor | None = None):
+    def context_kv(self, context: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
+        batch = context.shape[0]
+        k = self.norm_k(self.k(context)).view(batch, -1, self.num_heads, self.head_dim).transpose(1, 2)
+        v = self.v(context).view(batch, -1, self.num_heads, self.head_dim).transpose(1, 2)
+        return k, v
+
+    def forward(self, x: torch.Tensor, context: torch.Tensor | None, context_mask: torch.Tensor | None = None, kv: tuple[torch.Tensor, torch.Tensor] | None = None):
         batch, tokens, dim = x.shape
         q = self.norm_q(self.q(x)).view(
             batch, tokens, self.num_heads, self.head_dim
         ).transpose(1, 2)
-        k = self.norm_k(self.k(context)).view(
-            batch, -1, self.num_heads, self.head_dim
-        ).transpose(1, 2)
-        v = self.v(context).view(batch, -1, self.num_heads, self.head_dim).transpose(1, 2)
+        k, v = kv if kv is not None else self.context_kv(context)
         mask = None if context_mask is None else context_mask[:, None, None, :].bool()
         out = F.scaled_dot_product_attention(q, k, v, attn_mask=mask)
         return self.o(out.transpose(1, 2).reshape(batch, tokens, dim))

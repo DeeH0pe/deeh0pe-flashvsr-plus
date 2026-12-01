@@ -28,4 +28,7 @@ class StreamState:
     compact_cache: bool = False
     reuse_host_cache: bool = False
     write_cache: bool = True
+    # cross-attention K/V of the constant text context, filled on the first chunk
+    cache_context: bool = False
+    context_kv: list[Any] = field(default_factory=list)
     release_attention_workspaces: bool = False

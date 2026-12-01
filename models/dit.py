@@ -168,7 +168,14 @@ class FlashVSRDiT(nn.Module):
             sinusoidal_embedding_1d(self.freq_dim, timestep).to(dtype=x.dtype)
         )
         time_modulation = self.time_projection(time_embedding).unflatten(1, (6, self.dim))
-        context = self.text_embedding(context)
+        if state.cache_context:
+            # the text context is the same for every chunk: project its cross-attention K/V once per run
+            if not state.context_kv:
+                embedded = self.text_embedding(context)
+                state.context_kv = [block.cross_attn.context_kv(embedded) for block in self.blocks]
+            context = None
+        else:
+            context = self.text_embedding(context)
         x, token_shape = self.patchify(x)
         expected_frames = 4
         if token_shape[0] != expected_frames:
@@ -263,7 +270,8 @@ class FlashVSRDiT(nn.Module):
                 })
             try:
                 x, next_cache = block.forward_stream(
-                    x, context, time_modulation, runtime, context_mask
+                    x, context, time_modulation, runtime, context_mask,
+                    context_kv=state.context_kv[block_index] if state.cache_context else None,
                 )
             except Exception as error:
                 if trace is not None and x.is_cuda:

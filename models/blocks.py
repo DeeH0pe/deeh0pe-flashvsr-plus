@@ -57,6 +57,7 @@ class DiTBlock(nn.Module):
         time_modulation: torch.Tensor,
         runtime: AttentionRuntime,
         context_mask: torch.Tensor | None = None,
+        context_kv: tuple[torch.Tensor, torch.Tensor] | None = None,
     ) -> tuple[
         torch.Tensor,
         tuple[torch.Tensor, torch.Tensor] | None,
@@ -74,7 +75,7 @@ class DiTBlock(nn.Module):
             attention_output = self.self_attn(attention_input, runtime)
             next_cache = None
         x = x + gate_msa * attention_output
-        x = x + self.cross_attn(self.norm3(x), context, context_mask)
+        x = x + self.cross_attn(self.norm3(x), context, context_mask, kv=context_kv)
         chunk_tokens = runtime.stream_ffn_chunk_tokens
         if chunk_tokens is not None and x.shape[1] > chunk_tokens:
             # The FFN expansion (8960 channels in Wan/FlashVSR+) is the

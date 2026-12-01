@@ -25,7 +25,7 @@ def _move_tree(value, device):
     return value
 
 
-def _offload_dit(bundle, state, device):
+def _offload_caches(bundle, state, device):
     if state.attention_cache_transfer_stream is not None:
         state.attention_cache_transfer_stream.synchronize()
     state.attention_cache_ready_events.clear()
@@ -33,15 +33,10 @@ def _offload_dit(bundle, state, device):
     projection = bundle.denoiser.LQ_proj_in
     for name in ("_stream_cache1", "_stream_cache2"):
         setattr(projection, name, _move_tree(getattr(projection, name, None), "cpu"))
-    bundle.denoiser.to("cpu")
+    # the weights stay on the device; attention copies each CPU cache back on demand
     if device.type == "cuda":
         torch.cuda.empty_cache()
 
-
-def _restore_dit(bundle, state, device):
-    bundle.denoiser.to(device)
-    # Attention copies each CPU cache on demand. Restoring all layers eagerly
-    # would defeat the base auto-offload policy and cause a transient VRAM peak.
 
 
 def _merge_segment_groups(value, factor, *, first, mode, sigma):
@@ -187,6 +182,7 @@ class StreamRunner(BaseRunner):
             # live workspace during later sparse-mask and attention stages.
             # It does not alter any attention arithmetic or cache contents.
             release_attention_workspaces=True,
+            cache_context=self.config.stream_cache_context,
             attention_cache_transfer_stream=(
                 torch.cuda.Stream(device=device)
                 if device.type == "cuda"
@@ -281,14 +277,11 @@ class StreamRunner(BaseRunner):
                         input_stream.window(start, stop) if input_stream is not None
                         else decoder_video[:, :, start:stop]
                     )
-                    _offload_dit(self.bundle, state, device)
-                    try:
-                        decoded = self.bundle.decoder.decode_stream_segment(
-                            segment, decoder_lq,
-                            first=(decoded_latent_offset == 0),
-                        )
-                    finally:
-                        _restore_dit(self.bundle, state, device)
+                    _offload_caches(self.bundle, state, device)
+                    decoded = self.bundle.decoder.decode_stream_segment(
+                        segment, decoder_lq,
+                        first=(decoded_latent_offset == 0),
+                    )
                     segment_video = decoded.video
                     reference = decoder_lq[:, :, :segment_video.shape[2]]
                     factor = TEMPORAL_DOWNSAMPLE // self.config.temporal_compression
@@ -378,14 +371,11 @@ class StreamRunner(BaseRunner):
                         segment, lq_video=decoder_video, stream=True,
                     )
                 else:
-                    _offload_dit(self.bundle, state, device)
-                    try:
-                        decoded = self.bundle.decoder.decode_stream_segment(
-                            segment, decoder_lq,
-                            first=(decoded_latent_offset == 0),
-                        )
-                    finally:
-                        _restore_dit(self.bundle, state, device)
+                    _offload_caches(self.bundle, state, device)
+                    decoded = self.bundle.decoder.decode_stream_segment(
+                        segment, decoder_lq,
+                        first=(decoded_latent_offset == 0),
+                    )
                 segment_video = decoded.video
                 reference = decoder_lq[:, :, :segment_video.shape[2]]
                 factor = TEMPORAL_DOWNSAMPLE // self.config.temporal_compression

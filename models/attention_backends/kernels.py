@@ -140,7 +140,7 @@ def _run_block_sparse(
 
 
 # Upper bound for gathered key/value elements per comfy sparse launch.
-COMFY_SPARSE_GATHER_ELEMENTS = 1 << 28
+COMFY_SPARSE_GATHER_ELEMENTS = 1 << 26
 
 
 def _comfy_attention(q, k, v, mask=None):

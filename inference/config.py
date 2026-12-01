@@ -136,6 +136,8 @@ class InferenceConfig:
     # Optional stream-only FFN activation chunking. A value such as 32768
     # bounds the large [tokens, ffn_dim] intermediate without changing math.
     stream_ffn_chunk_tokens: int | None = None
+    # Compute the cross-attention K/V of the text context once per run instead of every chunk.
+    stream_cache_context: bool = False
     # Triton query tile size for the narrow stream kernel. 128 is faster on
     # Ada for the fixed 128-token sparse block; 64 remains available as a
     # compatibility/ablation path.

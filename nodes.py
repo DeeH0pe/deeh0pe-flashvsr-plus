@@ -138,12 +138,13 @@ class FlashVSRPlusUpscale(io.ComfyNode):
                 io.Int.Input("seed", default=1, min=0, max=0xffffffffffffffff),
                 io.Int.Input("tile_size", default=0, min=0, max=2048, step=16, tooltip="Tile size in input pixels, 0 processes the whole frame at once. Each tile runs the whole clip."),
                 io.Int.Input("tile_overlap", default=24, min=0, max=512, step=8, tooltip="Overlap between tiles in input pixels, blended with a feather mask."),
+                io.Boolean.Input("cache_text_context", default=True, tooltip="Compute the cross-attention keys/values of the fixed text prompt once per run instead of for every chunk."),
             ],
             outputs=[io.Image.Output()],
         )
 
     @classmethod
-    def execute(cls, pipe, images, scale, temporal_compression, decode_every, color_correction, seed, tile_size=0, tile_overlap=24) -> io.NodeOutput:
+    def execute(cls, pipe, images, scale, temporal_compression, decode_every, color_correction, seed, tile_size=0, tile_overlap=24, cache_text_context=True) -> io.NodeOutput:
         frames, height, width = images.shape[:3]
         out_h, out_w = round(height * scale), round(width * scale)
         compression = int(temporal_compression)
@@ -154,6 +155,7 @@ class FlashVSRPlusUpscale(io.ComfyNode):
             temporal_compression=compression,
             color_correction=color_correction,
         )
+        config.stream_cache_context = cache_text_context
         bundle = pipe["bundle"]
         tiles = calculate_tile_coords(height, width, tile_size, tile_overlap) if 0 < tile_size < max(height, width) else [(0, 0, width, height)]
 
@@ -182,18 +184,25 @@ class FlashVSRPlusUpscale(io.ComfyNode):
             print(f"\rFlashVSR+ DiT: {done}/{total} |{'#' * filled}{'-' * (20 - filled)}| {100 * done / total:.1f}%", end="" if done < total else "\n", flush=True)
 
         pipeline = FlashVSRInferencePipeline(config, bundle)
-        if len(tiles) == 1:
-            out = _upscale(pipeline, bundle, images, out_h, out_w, progress, step)
-        else:
-            out = torch.zeros(frames, out_h, out_w, 3)
-            weight = torch.zeros(out_h, out_w, 1)
-            for x1, y1, x2, y2 in tiles:
-                ox1, oy1, ox2, oy2 = round(x1 * scale), round(y1 * scale), round(x2 * scale), round(y2 * scale)
-                tile = _upscale(pipeline, bundle, images[:, y1:y2, x1:x2], oy2 - oy1, ox2 - ox1, progress, step)
-                mask = create_feather_mask(oy2 - oy1, ox2 - ox1, round(tile_overlap * scale))[..., None]
-                out[:, oy1:oy2, ox1:ox2] += tile * mask
-                weight[oy1:oy2, ox1:ox2] += mask
-            out /= weight
+        # ComfyUI disables cuDNN/MIOpen on AMD unless COMFYUI_ENABLE_MIOPEN is set, which leaves the
+        # LQ projection and decoder Conv3d on the slow fallback (about 3.5x slower on gfx1201)
+        cudnn_enabled = torch.backends.cudnn.enabled
+        torch.backends.cudnn.enabled = True
+        try:
+            if len(tiles) == 1:
+                out = _upscale(pipeline, bundle, images, out_h, out_w, progress, step)
+            else:
+                out = torch.zeros(frames, out_h, out_w, 3)
+                weight = torch.zeros(out_h, out_w, 1)
+                for x1, y1, x2, y2 in tiles:
+                    ox1, oy1, ox2, oy2 = round(x1 * scale), round(y1 * scale), round(x2 * scale), round(y2 * scale)
+                    tile = _upscale(pipeline, bundle, images[:, y1:y2, x1:x2], oy2 - oy1, ox2 - ox1, progress, step)
+                    mask = create_feather_mask(oy2 - oy1, ox2 - ox1, round(tile_overlap * scale))[..., None]
+                    out[:, oy1:oy2, ox1:ox2] += tile * mask
+                    weight[oy1:oy2, ox1:ox2] += mask
+                out /= weight
+        finally:
+            torch.backends.cudnn.enabled = cudnn_enabled
         return io.NodeOutput(out.to(comfy.model_management.intermediate_device()))
 
 

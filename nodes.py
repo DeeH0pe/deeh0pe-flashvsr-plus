@@ -56,6 +56,8 @@ def create_feather_mask(height, width, overlap):
 
 def load_int8_dit(dit, path, compute_dtype, device):
     """Swap the int8 Linear layers of the checkpoint for ComfyUI mixed precision ops, load the rest as is."""
+    if not os.path.isfile(path):
+        raise FileNotFoundError(f"{path} is missing, create it with: python custom_nodes/FlashVSR_Plus/convert_int8.py {os.path.basename(os.path.dirname(path))}")
     sd, metadata = comfy.utils.load_torch_file(path, return_metadata=True)
     sd, _ = comfy.utils.convert_old_quants(sd, "", metadata)
     layer_names = sorted(k[:-len(".comfy_quant")] for k in sd if k.endswith(".comfy_quant"))
@@ -130,7 +132,7 @@ class FlashVSRPlusUpscale(io.ComfyNode):
                 FlashVSRPipe.Input("pipe"),
                 io.Image.Input("images"),
                 io.Float.Input("scale", default=4.0, min=1.0, max=8.0, step=0.5),
-                io.Combo.Input("temporal_compression", options=["4", "2", "1"], default="4", tooltip="Lower to 2 or 1 for videos with large motion."),
+                io.Combo.Input("temporal_compression", options=["1", "2", "4"], default="4", tooltip="Lower to 2 or 1 for videos with large motion."),
                 io.Int.Input("decode_every", default=0, min=0, max=1024, step=4, tooltip="0 decodes the whole video at once, a multiple of 4 decodes in segments to save memory."),
                 io.Boolean.Input("color_correction", default=False),
                 io.Int.Input("seed", default=1, min=0, max=0xffffffffffffffff),
@@ -169,7 +171,7 @@ class FlashVSRPlusUpscale(io.ComfyNode):
 
         def progress(message):
             comfy.model_management.throw_exception_if_processing_interrupted()
-            logging.info(f"FlashVSR+: {message}")
+            logging.debug(f"FlashVSR+: {message}")
 
         def step():
             nonlocal done

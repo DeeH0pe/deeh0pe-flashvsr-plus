@@ -14,7 +14,7 @@ LINEAR = re.compile(r"blocks\.\d+\.((self|cross)_attn\.[qkvo]|ffn\.[02])\.weight
 
 
 def convert(mode):
-    if mode not in ("turbo", "base", "v1"):
+    if mode not in ("turbo", "base"):
         raise ValueError(f"Unknown FlashVSR+ mode {mode!r}")
     folder = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "models", "FlashVSR_Plus", mode)
     sd = load_file(os.path.join(folder, "dit.safetensors"))

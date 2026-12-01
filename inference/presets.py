@@ -14,7 +14,7 @@ from .loading import ModelPaths
 from .hardware import detect_hardware, select_kernels
 
 
-INFERENCE_MODES = ("turbo", "base", "v1")
+INFERENCE_MODES = ("turbo", "base")
 
 
 def validate_inference_mode(mode: str) -> str:

@@ -2,8 +2,8 @@
 set -euo pipefail
 
 usage() {
-  echo "Usage: bash inference/run_single.sh INPUT OUTPUT HEIGHT WIDTH [MAX_FRAMES] [auto|serial|parallel] [turbo|base|v1]" >&2
-  echo "Runs a stream checkpoint from ckpts/turbo, ckpts/base, or ckpts/v1." >&2
+  echo "Usage: bash inference/run_single.sh INPUT OUTPUT HEIGHT WIDTH [MAX_FRAMES] [auto|serial|parallel] [turbo|base]" >&2
+  echo "Runs a stream checkpoint from ckpts/turbo or ckpts/base." >&2
 }
 
 if [[ ! -f inference/run_stream.py ]]; then
@@ -44,8 +44,8 @@ if [[ "$decoder_mode" != auto && "$decoder_mode" != parallel && "$decoder_mode" 
   echo "Decoder mode must be 'auto', 'serial', or 'parallel'." >&2
   exit 2
 fi
-if [[ "$mode" != turbo && "$mode" != base && "$mode" != v1 ]]; then
-  echo "Mode must be 'turbo', 'base', or 'v1'." >&2
+if [[ "$mode" != turbo && "$mode" != base ]]; then
+  echo "Mode must be 'turbo' or 'base'." >&2
   exit 2
 fi
 

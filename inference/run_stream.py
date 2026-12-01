@@ -42,7 +42,7 @@ def parse_args() -> argparse.Namespace:
         "--mode",
         choices=INFERENCE_MODES,
         default="turbo",
-        help="inference preset: turbo uses hybrid-b25; base and v1 disable hybrid routing",
+        help="inference preset: turbo uses hybrid-b25; base disables hybrid routing",
     )
     parser.add_argument(
         "--ckpt-dir",

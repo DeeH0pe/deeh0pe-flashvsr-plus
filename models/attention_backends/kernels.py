@@ -166,12 +166,14 @@ def _run_comfy_block_sparse(q, k, v, block_mask, block_token_size):
     q_rows = q.reshape(batch * heads * query_blocks, block_token_size, head_dim)
     k_blocks = k.reshape(batch * heads, key_blocks, block_token_size, head_dim)
     v_blocks = v.reshape(batch * heads, key_blocks, block_token_size, head_dim)
-    mask = block_mask.reshape(batch * heads * query_blocks, key_blocks)
+    # one host copy of the small block mask instead of a sync per bucket
+    mask = block_mask.reshape(batch * heads * query_blocks, key_blocks).cpu()
     counts = mask.sum(dim=-1)
     output = torch.empty_like(q_rows)
     for count in torch.unique(counts).tolist():
         rows = (counts == count).nonzero().squeeze(1)
-        key_index = mask[rows].nonzero()[:, 1].view(-1, count)
+        key_index = mask[rows].nonzero()[:, 1].view(-1, count).to(q.device, non_blocking=True)
+        rows = rows.to(q.device, non_blocking=True)
         chunk = max(COMFY_SPARSE_GATHER_ELEMENTS // (count * block_token_size * head_dim), 1)
         for start in range(0, rows.shape[0], chunk):
             row = rows[start:start + chunk]

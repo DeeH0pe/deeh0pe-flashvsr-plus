@@ -423,14 +423,12 @@ def build_stream_sparse_layout(
     else:
         block_mask = candidates
     # Strict top-k uses ``score > threshold`` and can theoretically produce an
-    # empty row when all draft scores tie.  Resolve that rare case here, once,
-    # so the production attention wrapper can skip cloning/scanning the mask
-    # again on every layer.
+    # empty row when all draft scores tie: fall back to the first candidate.
+    # Applied unconditionally, checking for empty rows would sync the host.
     empty = ~block_mask.any(dim=-1, keepdim=True)
-    if empty.any():
-        first_candidate = candidates.to(torch.int32).argmax(dim=-1, keepdim=True)
-        fallback = torch.zeros_like(block_mask).scatter_(-1, first_candidate, True)
-        block_mask = torch.where(empty, fallback, block_mask)
+    first_candidate = candidates.to(torch.int32).argmax(dim=-1, keepdim=True)
+    fallback = torch.zeros_like(block_mask).scatter_(-1, first_candidate, True)
+    block_mask = torch.where(empty, fallback, block_mask)
     keep = min(
         max(int(cache_temporal_groups), 1) * spatial_blocks,
         key_blocks,

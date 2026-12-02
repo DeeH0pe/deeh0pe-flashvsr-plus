@@ -23,8 +23,6 @@ class InferenceRequest:
             raise ValueError("Provide exactly one of input_path or lq_video")
         if self.lq_video is not None and self.lq_video.ndim != 5:
             raise ValueError("lq_video must be [B,C,F,H,W] or [B,F,C,H,W]")
-        if self.lq_video is not None and self.lq_video.shape[0] != 1:
-            raise ValueError("inference currently supports exactly one video (batch size 1)")
         if self.max_frames is not None and self.max_frames <= 0:
             raise ValueError("max_frames must be positive")
         if self.fps is not None and self.fps <= 0:

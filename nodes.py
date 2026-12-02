@@ -164,10 +164,20 @@ class FlashVSRPlusUpscale(io.ComfyNode):
         memory_required = _estimate_memory(tile_h + -tile_h % INPUT_MULTIPLE, tile_w + -tile_w % INPUT_MULTIPLE)
         comfy.model_management.load_models_gpu(pipe["patchers"], memory_required=memory_required, force_full_load=True)
 
+        # run as many equally sized tiles per pass as fit in free VRAM, small tiles leave the GPU mostly idle
+        device = comfy.model_management.get_torch_device()
+        free = comfy.model_management.get_free_memory(device) - comfy.model_management.extra_reserved_memory()
+        batch = max(1, min(len(tiles), int((free - _estimate_memory(0, 0)) // (memory_required - _estimate_memory(0, 0)))))
+        groups = {}
+        for x1, y1, x2, y2 in tiles:
+            out_tile = (round(x1 * scale), round(y1 * scale), round(x2 * scale), round(y2 * scale))
+            groups.setdefault((out_tile[3] - out_tile[1], out_tile[2] - out_tile[0]), []).append(((x1, y1, x2, y2), out_tile))
+        batches = [group[i:i + batch] for group in groups.values() for i in range(0, len(group), batch)]
+
         # same chunk count as StreamRunner: frames on the model's temporal grid, 4 latents per chunk
         expanded = 1 + (target_frame_count(frames, compression) - 1) * (TEMPORAL_DOWNSAMPLE // compression)
         latents = (expanded - 1) // TEMPORAL_DOWNSAMPLE + 1
-        total = math.ceil(latents / config.streaming.chunk_latents) * len(tiles)
+        total = math.ceil(latents / config.streaming.chunk_latents) * len(batches)
         pbar = comfy.utils.ProgressBar(total)
         done = 0
 
@@ -190,16 +200,17 @@ class FlashVSRPlusUpscale(io.ComfyNode):
         torch.backends.cudnn.enabled = True
         try:
             if len(tiles) == 1:
-                out = _upscale(pipeline, bundle, images, out_h, out_w, progress, step)
+                out = _upscale(pipeline, bundle, images[None], out_h, out_w, progress, step)[0]
             else:
                 out = torch.zeros(frames, out_h, out_w, 3)
                 weight = torch.zeros(out_h, out_w, 1)
-                for x1, y1, x2, y2 in tiles:
-                    ox1, oy1, ox2, oy2 = round(x1 * scale), round(y1 * scale), round(x2 * scale), round(y2 * scale)
-                    tile = _upscale(pipeline, bundle, images[:, y1:y2, x1:x2], oy2 - oy1, ox2 - ox1, progress, step)
-                    mask = create_feather_mask(oy2 - oy1, ox2 - ox1, round(tile_overlap * scale))[..., None]
-                    out[:, oy1:oy2, ox1:ox2] += tile * mask
-                    weight[oy1:oy2, ox1:ox2] += mask
+                for group in batches:
+                    tile_out_h, tile_out_w = group[0][1][3] - group[0][1][1], group[0][1][2] - group[0][1][0]
+                    upscaled = _upscale(pipeline, bundle, torch.stack([images[:, y1:y2, x1:x2] for (x1, y1, x2, y2), _ in group]), tile_out_h, tile_out_w, progress, step)
+                    mask = create_feather_mask(tile_out_h, tile_out_w, round(tile_overlap * scale))[..., None]
+                    for tile, (_, (ox1, oy1, ox2, oy2)) in zip(upscaled, group):
+                        out[:, oy1:oy2, ox1:ox2] += tile * mask
+                        weight[oy1:oy2, ox1:ox2] += mask
                 out /= weight
         finally:
             torch.backends.cudnn.enabled = cudnn_enabled
@@ -212,14 +223,15 @@ def _estimate_memory(height, width):
 
 
 def _upscale(pipeline, bundle, images, out_h, out_w, progress, step):
-    frames = images.shape[0]
+    # [tiles, F, H, W, 3] -> [tiles, F, out_h, out_w, 3], all tiles run as one batch
+    tiles, frames = images.shape[:2]
     pad_h, pad_w = -out_h % INPUT_MULTIPLE, -out_w % INPUT_MULTIPLE
-    video = images.movedim(-1, 1).float() * 2.0 - 1.0
+    video = images.flatten(0, 1).movedim(-1, 1).float() * 2.0 - 1.0
     video = F.interpolate(video, size=(out_h, out_w), mode="bicubic", align_corners=False).clamp(-1.0, 1.0)
     video = F.pad(video, (0, pad_w, 0, pad_h), mode="replicate")
-    video = video.movedim(0, 1).unsqueeze(0)
+    video = video.unflatten(0, (tiles, frames)).movedim(1, 2)
     result = pipeline.infer(InferenceRequest(lq_video=video, context=bundle.context), progress=progress, step=step)
-    out = result.video[0, :, :frames, :out_h, :out_w].movedim(0, -1)
+    out = result.video[:, :, :frames, :out_h, :out_w].movedim(1, -1)
     return out.float().add(1.0).mul(0.5).clamp(0.0, 1.0).cpu()
 
 

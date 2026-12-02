@@ -48,8 +48,8 @@ class TemporalVideoStream:
                 missing = (self.effective_frames - self.source_frames) * self.repeat_factor
                 self._append(self.last_frame.repeat(1, 1, missing, 1, 1))
                 break
-            if value.ndim != 5 or value.shape[:2] != (1, 3) or not value.shape[2]:
-                raise ValueError("Input chunks must be nonempty [1,3,F,H,W] tensors")
+            if value.ndim != 5 or value.shape[1] != 3 or not value.shape[2]:
+                raise ValueError("Input chunks must be nonempty [B,3,F,H,W] tensors")
             if self.last_frame is not None and value.shape[-2:] != self.last_frame.shape[-2:]:
                 raise ValueError("Input chunk dimensions changed")
             first = self.source_frames == 0

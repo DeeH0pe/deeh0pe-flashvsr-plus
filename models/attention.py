@@ -7,8 +7,10 @@ import torch
 import torch.nn as nn
 import torch.nn.functional as F
 
+import comfy.rmsnorm
+from comfy.ldm.flux.math import apply_rope
+
 from .config import AttentionConfig
-from .embeddings import apply_rope_3d
 from .attention_backends import (
     build_sparse_layout,
     build_temporal_local_sparse_layout,
@@ -27,7 +29,7 @@ except ImportError:  # Optional inference-only backend.
 class AttentionRuntime:
     token_shape: tuple[int, int, int]
     frame_valid_mask: Optional[torch.Tensor] = None
-    temporal_offset: int = 0
+    freqs: Optional[torch.Tensor] = None
     stream_cache: Optional[tuple[torch.Tensor, torch.Tensor]] = None
     stream_topk: Optional[int] = None
     stream_cache_blocks: int = 3
@@ -46,9 +48,7 @@ class RMSNorm(nn.Module):
         self.weight = nn.Parameter(torch.ones(dim))
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
-        value = x.float()
-        value = value * torch.rsqrt(value.pow(2).mean(dim=-1, keepdim=True) + self.eps)
-        return value.to(dtype=x.dtype) * self.weight
+        return comfy.rmsnorm.rms_norm(x, self.weight, self.eps)
 
 
 def build_block_causal_mask(
@@ -84,8 +84,7 @@ class DenseSelfAttention(nn.Module):
         return x.view(batch, tokens, self.num_heads, self.head_dim).transpose(1, 2)
 
     def forward(self, x: torch.Tensor, runtime: AttentionRuntime) -> torch.Tensor:
-        q = apply_rope_3d(self._heads(self.norm_q(self.q(x))), runtime.token_shape)
-        k = apply_rope_3d(self._heads(self.norm_k(self.k(x))), runtime.token_shape)
+        q, k = apply_rope(self._heads(self.norm_q(self.q(x))), self._heads(self.norm_k(self.k(x))), runtime.freqs)
         v = self._heads(self.v(x))
         mask = None
         if self.config.is_causal:
@@ -109,16 +108,7 @@ class DenseSelfAttention(nn.Module):
     ) -> tuple[torch.Tensor, tuple[torch.Tensor, torch.Tensor]]:
         """Dense attention over the current chunk and its bounded KV history."""
         frames, height, width = runtime.token_shape
-        q = apply_rope_3d(
-            self._heads(self.norm_q(self.q(x))),
-            runtime.token_shape,
-            temporal_offset=runtime.temporal_offset,
-        )
-        k = apply_rope_3d(
-            self._heads(self.norm_k(self.k(x))),
-            runtime.token_shape,
-            temporal_offset=runtime.temporal_offset,
-        )
+        q, k = apply_rope(self._heads(self.norm_q(self.q(x))), self._heads(self.norm_k(self.k(x))), runtime.freqs)
         v = self._heads(self.v(x))
         if runtime.stream_cache is not None:
             cache_k, cache_v = runtime.stream_cache
@@ -143,8 +133,7 @@ class BlockSparseSelfAttention(DenseSelfAttention):
         return self.config.sparse.local_range
 
     def forward(self, x: torch.Tensor, runtime: AttentionRuntime) -> torch.Tensor:
-        q = apply_rope_3d(self._heads(self.norm_q(self.q(x))), runtime.token_shape)
-        k = apply_rope_3d(self._heads(self.norm_k(self.k(x))), runtime.token_shape)
+        q, k = apply_rope(self._heads(self.norm_q(self.q(x))), self._heads(self.norm_k(self.k(x))), runtime.freqs)
         v = self._heads(self.v(x))
         window = tuple(self.config.sparse.window_size)
         q_windows, padded_shape, grid_shape = partition_heads(q, runtime.token_shape, window)
@@ -197,16 +186,7 @@ class BlockSparseSelfAttention(DenseSelfAttention):
             raise ValueError(
                 f"stream token shape {runtime.token_shape} must be divisible by {window}"
             )
-        q = apply_rope_3d(
-            self._heads(self.norm_q(self.q(x))),
-            runtime.token_shape,
-            temporal_offset=runtime.temporal_offset,
-        )
-        k = apply_rope_3d(
-            self._heads(self.norm_k(self.k(x))),
-            runtime.token_shape,
-            temporal_offset=runtime.temporal_offset,
-        )
+        q, k = apply_rope(self._heads(self.norm_q(self.q(x))), self._heads(self.norm_k(self.k(x))), runtime.freqs)
         v = self._heads(self.v(x))
         q_windows, padded_shape, grid_shape = partition_heads(q, runtime.token_shape, window)
         k_windows, _, _ = partition_heads(k, runtime.token_shape, window)

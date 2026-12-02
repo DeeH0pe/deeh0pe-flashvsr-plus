@@ -11,7 +11,7 @@ from .attention import AttentionRuntime
 from .blocks import DiTBlock, OutputHead
 from .conditioning import LQProjection
 from .config import FlashVSRModelConfig
-from .embeddings import sinusoidal_embedding_1d
+from .embeddings import rope_freqs_3d, sinusoidal_embedding_1d
 
 
 class FlashVSRDiT(nn.Module):
@@ -138,6 +138,7 @@ class FlashVSRDiT(nn.Module):
             ).all(dim=-1)
         runtime = AttentionRuntime(
             token_shape=token_shape,
+            freqs=rope_freqs_3d(token_shape, self.dim // self.config.dit.num_heads, x.device),
             frame_valid_mask=frame_valid_mask,
         )
         for block_index, block in enumerate(self.blocks):
@@ -185,6 +186,7 @@ class FlashVSRDiT(nn.Module):
             )
         if len(state.attention_cache) not in {0, len(self.blocks)}:
             raise ValueError("attention cache must be empty or contain one entry per DiT block")
+        freqs = rope_freqs_3d(token_shape, self.dim // self.config.dit.num_heads, x.device, temporal_offset=4 * state.chunk_index)
         old_caches = state.attention_cache
         old_ready_events = getattr(state, "attention_cache_ready_events", [])
         # Move ownership out of the long-lived state before updating layers.
@@ -230,7 +232,7 @@ class FlashVSRDiT(nn.Module):
                 torch.cuda.current_stream(x.device).wait_event(ready_event)
             runtime = AttentionRuntime(
                 token_shape=token_shape,
-                temporal_offset=4 * state.chunk_index,
+                freqs=freqs,
                 stream_cache=cache,
                 stream_topk=state.attention_topk,
                 stream_cache_blocks=state.attention_cache_blocks,

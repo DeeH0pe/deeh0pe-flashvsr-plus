@@ -3,12 +3,10 @@ from __future__ import annotations
 import torch
 import torch.nn as nn
 
+from comfy.ldm.flux.layers import modulated_norm
+
 from .attention import AttentionRuntime, CrossAttention, build_self_attention
 from .config import AttentionConfig
-
-
-def modulate(x: torch.Tensor, shift: torch.Tensor, scale: torch.Tensor) -> torch.Tensor:
-    return x * (1 + scale) + shift
 
 
 class DiTBlock(nn.Module):
@@ -44,10 +42,10 @@ class DiTBlock(nn.Module):
         shift_msa, scale_msa, gate_msa, shift_mlp, scale_mlp, gate_mlp = (
             self.modulation.to(dtype=time_modulation.dtype, device=time_modulation.device) + time_modulation
         ).chunk(6, dim=1)
-        attention_output = self.self_attn(modulate(self.norm1(x), shift_msa, scale_msa), runtime)
+        attention_output = self.self_attn(modulated_norm(x, self.norm1, scale_msa, shift_msa), runtime)
         x = x + gate_msa * attention_output
         x = x + self.cross_attn(self.norm3(x), context, context_mask)
-        ffn_output = self.ffn(modulate(self.norm2(x), shift_mlp, scale_mlp))
+        ffn_output = self.ffn(modulated_norm(x, self.norm2, scale_mlp, shift_mlp))
         return x + gate_mlp * ffn_output
 
     def forward_stream(
@@ -66,7 +64,7 @@ class DiTBlock(nn.Module):
             self.modulation.to(dtype=time_modulation.dtype, device=time_modulation.device)
             + time_modulation
         ).chunk(6, dim=1)
-        attention_input = modulate(self.norm1(x), shift_msa, scale_msa)
+        attention_input = modulated_norm(x, self.norm1, scale_msa, shift_msa)
         if hasattr(self.self_attn, "forward_stream"):
             attention_output, next_cache = self.self_attn.forward_stream(
                 attention_input, runtime
@@ -87,17 +85,11 @@ class DiTBlock(nn.Module):
             for start in range(0, x.shape[1], chunk_tokens):
                 stop = min(start + chunk_tokens, x.shape[1])
                 ffn_parts.append(
-                    self.ffn(
-                        modulate(
-                            self.norm2(x[:, start:stop]),
-                            shift_mlp,
-                            scale_mlp,
-                        )
-                    )
+                    self.ffn(modulated_norm(x[:, start:stop], self.norm2, scale_mlp, shift_mlp))
                 )
             ffn_output = torch.cat(ffn_parts, dim=1)
         else:
-            ffn_output = self.ffn(modulate(self.norm2(x), shift_mlp, scale_mlp))
+            ffn_output = self.ffn(modulated_norm(x, self.norm2, scale_mlp, shift_mlp))
         return x + gate_mlp * ffn_output, next_cache
 
 
@@ -114,4 +106,4 @@ class OutputHead(nn.Module):
             self.modulation.to(dtype=timestep_embedding.dtype, device=timestep_embedding.device)
             + timestep_embedding[:, None]
         ).chunk(2, dim=1)
-        return self.proj(self.norm(x) * (1 + scale) + shift)
+        return self.proj(modulated_norm(x, self.norm, scale, shift))

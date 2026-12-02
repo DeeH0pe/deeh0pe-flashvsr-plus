@@ -1,8 +1,8 @@
 from __future__ import annotations
 
-import math
-
 import torch
+
+from comfy.ldm.flux.math import rope
 
 
 def sinusoidal_embedding_1d(dim: int, position: torch.Tensor) -> torch.Tensor:
@@ -21,48 +21,20 @@ def sinusoidal_embedding_1d(dim: int, position: torch.Tensor) -> torch.Tensor:
     return torch.cat([frequencies.cos(), frequencies.sin()], dim=-1).to(position.dtype)
 
 
-def _axis_pair_counts(num_pairs: int) -> tuple[int, int, int]:
-    base = num_pairs // 3
-    return num_pairs - 2 * base, base, base
-
-
-def rope_angles_3d(
+def rope_freqs_3d(
     shape: tuple[int, int, int],
     head_dim: int,
     device: torch.device,
-    theta: float = 10000.0,
     temporal_offset: int = 0,
 ) -> torch.Tensor:
-    if head_dim % 2:
-        raise ValueError("RoPE head dimension must be even")
+    """Wan 3D RoPE as ComfyUI freqs_cis [1,1,S,head_dim/2,2,2] for comfy.ldm.flux.math.apply_rope."""
     frames, height, width = shape
-    pair_counts = _axis_pair_counts(head_dim // 2)
-    axes = (
-        torch.arange(
-            temporal_offset, temporal_offset + frames, device=device
-        ).view(frames, 1, 1).expand(frames, height, width),
-        torch.arange(height, device=device).view(1, height, 1).expand(frames, height, width),
-        torch.arange(width, device=device).view(1, 1, width).expand(frames, height, width),
-    )
-    chunks = []
-    for positions, pairs in zip(axes, pair_counts):
-        inverse = theta ** (-torch.arange(pairs, device=device).float() / max(pairs, 1))
-        chunks.append(positions.reshape(-1, 1).float() * inverse)
-    return torch.cat(chunks, dim=-1)
-
-
-def apply_rope_3d(
-    x: torch.Tensor,
-    shape: tuple[int, int, int],
-    *,
-    temporal_offset: int = 0,
-) -> torch.Tensor:
-    angles = rope_angles_3d(
-        shape, x.shape[-1], x.device, temporal_offset=temporal_offset
-    ).to(dtype=torch.float64)
-    x_float = x.to(torch.float64).reshape(*x.shape[:-1], -1, 2)
-    cos = angles.cos().view(1, 1, angles.shape[0], -1)
-    sin = angles.sin().view(1, 1, angles.shape[0], -1)
-    first, second = x_float[..., 0], x_float[..., 1]
-    rotated = torch.stack((first * cos - second * sin, second * cos + first * sin), dim=-1)
-    return rotated.flatten(-2).to(dtype=x.dtype)
+    pairs = head_dim // 2
+    axes_dim = (2 * (pairs - 2 * (pairs // 3)), 2 * (pairs // 3), 2 * (pairs // 3))
+    ids = torch.stack(torch.meshgrid(
+        torch.arange(temporal_offset, temporal_offset + frames, device=device),
+        torch.arange(height, device=device),
+        torch.arange(width, device=device),
+        indexing="ij",
+    ), dim=-1).reshape(1, -1, 3)
+    return torch.cat([rope(ids[..., i], axes_dim[i], 10000) for i in range(3)], dim=-3).unsqueeze(1)

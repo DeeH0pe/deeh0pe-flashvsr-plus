@@ -11,6 +11,7 @@ import comfy.ops
 import comfy.utils
 import folder_paths
 from comfy_api.latest import ComfyExtension, io
+from huggingface_hub import hf_hub_download
 
 from .inference.config import INPUT_MULTIPLE, TEMPORAL_DOWNSAMPLE
 from .inference.loading import ModelPaths, build_model_bundle
@@ -21,6 +22,7 @@ from .inference.runners import StreamRunner
 from .models.attention import stream_block_sparse_attention
 
 MODELS_ROOT = os.path.join(folder_paths.models_dir, "FlashVSR_Plus")
+HF_REPO = "ruchangyao/FlashVSR_plus"
 PACKAGE_ROOT = os.path.dirname(os.path.abspath(__file__))
 
 FlashVSRPipe = io.Custom("FLASHVSR_PLUS_PIPE")
@@ -105,7 +107,7 @@ class FlashVSRPlusLoader(io.ComfyNode):
             node_id="FlashVSRPlusLoader",
             display_name="FlashVSR+ Loader",
             category="FlashVSR+",
-            description="Loads FlashVSR+ from models/FlashVSR_Plus/<mode>/{dit,lq_proj_in}.safetensors and models/FlashVSR_Plus/TCDecoder.ckpt.",
+            description="Loads FlashVSR+ from models/FlashVSR_Plus/<mode>/{dit,lq_proj_in}.safetensors and models/FlashVSR_Plus/TCDecoder.ckpt, downloading missing files from Hugging Face.",
             inputs=[
                 io.Combo.Input("mode", options=list(INFERENCE_MODES), default="turbo"),
                 io.Combo.Input("weights", options=["bf16", "int8"], default="bf16", tooltip="int8 uses models/FlashVSR_Plus/<mode>/dit_int8.safetensors (create it with convert_int8.py), about 1.4 GB less VRAM."),
@@ -119,7 +121,13 @@ class FlashVSRPlusLoader(io.ComfyNode):
             raise ValueError(f"Unknown FlashVSR+ mode {mode!r} or weights {weights!r}")
         load_device = comfy.model_management.get_torch_device()
         offload_device = comfy.model_management.unet_offload_device()
-        bundle = build_model_bundle(_config(mode, device=offload_device), _paths(mode, weights)).eval()
+        paths = _paths(mode, weights)
+        for path in (paths.dit, paths.lq_projection, paths.tiny_decoder):
+            if path is not None and not os.path.isfile(path):
+                filename = os.path.relpath(path, MODELS_ROOT).replace(os.sep, "/")
+                logging.info(f"FlashVSR+: downloading {filename} from {HF_REPO}")
+                hf_hub_download(HF_REPO, filename, local_dir=MODELS_ROOT)
+        bundle = build_model_bundle(_config(mode, device=offload_device), paths).eval()
         if weights == "int8":
             load_int8_dit(bundle.denoiser, os.path.join(MODELS_ROOT, mode, "dit_int8.safetensors"), torch.bfloat16, load_device)
         patchers = [comfy.model_patcher.ModelPatcher(module, load_device, offload_device) for module in (bundle.denoiser, bundle.decoder.module)]

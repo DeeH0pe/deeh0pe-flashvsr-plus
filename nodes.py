@@ -46,7 +46,7 @@ def create_feather_mask(height, width, overlap):
     mask = torch.ones(height, width)
     if overlap > 0:
         # starts above 0 so every pixel keeps some weight
-        ramp = torch.linspace(1.0 / overlap, 1.0, overlap)
+        ramp = 0.5 - 0.5 * torch.cos(math.pi * torch.linspace(1.0 / overlap, 1.0, overlap))
         mask[:, :overlap] = torch.minimum(mask[:, :overlap], ramp)
         mask[:, -overlap:] = torch.minimum(mask[:, -overlap:], ramp.flip(0))
         mask[:overlap] = torch.minimum(mask[:overlap], ramp[:, None])

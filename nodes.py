@@ -118,7 +118,7 @@ class FlashVSRPlusLoader(io.ComfyNode):
         if weights == "int8":
             load_int8_dit(bundle.denoiser, os.path.join(MODELS_ROOT, mode, "dit_int8.safetensors"), torch.bfloat16, load_device)
         patchers = [comfy.model_patcher.ModelPatcher(module, load_device, offload_device) for module in (bundle.denoiser, bundle.decoder.module)]
-        return io.NodeOutput({"mode": mode, "bundle": bundle, "patchers": patchers})
+        return io.NodeOutput({"mode": mode, "weights": weights, "bundle": bundle, "patchers": patchers})
 
 
 class FlashVSRPlusUpscale(io.ComfyNode):
@@ -175,6 +175,13 @@ class FlashVSRPlusUpscale(io.ComfyNode):
         free = comfy.model_management.get_free_memory(device) - comfy.model_management.extra_reserved_memory()
         batch = max(1, min(len(dit_tiles), int((free - _estimate_memory(0, 0)) // (memory_required - _estimate_memory(0, 0)))))
         batches = [dit_tiles[i:i + batch] for i in range(0, len(dit_tiles), batch)]
+        vae_tiles = _latent_tiles(lat_h, lat_w, vae_tile_size * scale / down, vae_overlap * scale / down) if vae_tiled else [(0, 0, lat_w, lat_h)]
+
+        logging.info(f"FlashVSR+: {pipe['mode']} ({pipe['weights']}), {frames} frames {width}x{height} -> {out_w}x{out_h} (x{scale:g}), "
+                     f"temporal_compression {temporal_compression}, seed {seed}, color correction {'on' if color_correction else 'off'}, "
+                     f"text K/V cache {'on' if cache_text_context else 'off'}")
+        logging.info(f"FlashVSR+: DiT tiling {_tiling_info(dit_tiled, dit_tiles, down, dit_overlap * scale)}" + (f", {batch} tiles per pass" if len(dit_tiles) > 1 else ""))
+        logging.info(f"FlashVSR+: VAE tiling {_tiling_info(vae_tiled, vae_tiles, down, vae_overlap * scale)}")
 
         chunk = config.streaming.chunk_latents
         chunks = math.ceil(((lq.shape[2] - 1) // TEMPORAL_DOWNSAMPLE + 1) / chunk)
@@ -219,7 +226,6 @@ class FlashVSRPlusUpscale(io.ComfyNode):
             del noise, result
 
             cond = repeat_last_frame(lq, latents.shape[2] * TEMPORAL_DOWNSAMPLE - 3)
-            vae_tiles = _latent_tiles(lat_h, lat_w, vae_tile_size * scale / down, vae_overlap * scale / down) if vae_tiled else [(0, 0, lat_w, lat_h)]
             if len(vae_tiles) == 1:
                 decoded = bundle.decoder.decode(latents, lq_video=cond).video
             else:
@@ -248,6 +254,16 @@ class FlashVSRPlusUpscale(io.ComfyNode):
 def _estimate_memory(height, width):
     # measured on gfx1201 with CK attention: ~7.5 KB per padded output pixel on top of the weights
     return height * width * 7500 + 512 * 1024 * 1024
+
+
+def _tiling_info(enabled, tiles, down, overlap):
+    if not enabled:
+        return "off"
+    x1, y1, x2, y2 = tiles[0]
+    rows, cols = len({t[1] for t in tiles}), len({t[0] for t in tiles})
+    if len(tiles) == 1:
+        return "on, clip fits in one tile"
+    return f"on, {len(tiles)} tiles ({cols}x{rows}) of {(x2 - x1) * down}x{(y2 - y1) * down} px, overlap {round(overlap)} px"
 
 
 def _latent_tiles(height, width, tile, overlap, multiple=1):

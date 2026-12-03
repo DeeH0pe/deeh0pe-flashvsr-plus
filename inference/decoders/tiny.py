@@ -225,5 +225,3 @@ class TinyDecoder:
             raise RuntimeError("Tiny Decoder produced no output")
         finally:
             self.reset()
-            if device.type == "cuda":
-                torch.cuda.empty_cache()

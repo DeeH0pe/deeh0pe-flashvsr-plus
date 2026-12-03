@@ -3,17 +3,23 @@ requires = ["setuptools>=68"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "flashvsr-plus"
-version = "0.1.0"
-description = "Inference pipeline for FlashVSR+ video super-resolution"
+name = "deeh0pe-flashvsr-plus"
+version = "1.0.0"
+description = "Unofficial ComfyUI nodes for FlashVSR+ video super-resolution (one-step diffusion upscaler, ROCm-tested)"
 readme = "README.md"
 license = {file = "LICENSE"}
 requires-python = ">=3.10"
 
-# Runtime dependencies are intentionally installed from requirements.txt. In
-# particular, this package does not replace a user's existing PyTorch/CUDA
-# installation when installed by a host application such as ComfyUI.
-dependencies = []
+# torch, numpy, Pillow, safetensors and tqdm come from ComfyUI and are not listed,
+# so installing this never replaces the user's PyTorch build.
+dependencies = ["einops>=0.8", "huggingface_hub"]
+
+[project.urls]
+Repository = "https://github.com/DeeH0pe/deeh0pe-flashvsr-plus"
+
+[tool.comfy]
+PublisherId = "deeh0pe"
+DisplayName = "FlashVSR+ (unofficial port)"
 
 [tool.setuptools.packages.find]
 include = ["inference*", "model_io*", "models*", "flashvsr_plus*"]

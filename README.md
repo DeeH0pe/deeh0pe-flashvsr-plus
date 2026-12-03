@@ -27,8 +27,8 @@ Run these with the Python environment ComfyUI uses:
 
 ```bash
 cd ComfyUI/custom_nodes
-git clone https://github.com/DeeH0pe/ComfyUI-FlashVSR-Plus FlashVSR_Plus
-pip install -r FlashVSR_Plus/requirements.txt
+git clone https://github.com/DeeH0pe/deeh0pe-flashvsr-plus
+pip install -r deeh0pe-flashvsr-plus/requirements.txt
 ```
 
 ## Model files
@@ -55,7 +55,7 @@ The int8 weights are not downloaded. Make them from the bf16 DiT:
 1. Run the loader once with `weights = bf16` so that `dit.safetensors` gets downloaded.
 2. From the ComfyUI folder, with ComfyUI's Python, run:
    ```bash
-   python custom_nodes/FlashVSR_Plus/convert_int8.py turbo   # or: base
+   python custom_nodes/deeh0pe-flashvsr-plus/convert_int8.py turbo   # or: base
    ```
    This writes `dit_int8.safetensors` next to `dit.safetensors`. The script always reads and writes `ComfyUI/models/FlashVSR_Plus/<mode>/`, so it does not follow a different models folder set with `--base-directory`.
 3. Select `weights = int8` in the loader. After that, you can delete `dit.safetensors` if you want to free the space.

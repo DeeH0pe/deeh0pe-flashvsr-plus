@@ -1,354 +1,110 @@
-from __future__ import annotations
-
-from dataclasses import dataclass
-from typing import Optional
-
 import torch
 import torch.nn as nn
-import torch.nn.functional as F
 
-import comfy.rmsnorm
 from comfy.ldm.flux.math import apply_rope
+from comfy.ldm.modules.attention import AttentionTensorContainer, ComfyAttention, optimized_attention
 
-from .config import AttentionConfig
-from .attention_backends import (
-    build_sparse_layout,
-    build_temporal_local_sparse_layout,
-    run_attention,
-)
-from .attention_backends.sparse import partition_heads, reverse_heads
-from .attention_backends.sparse import build_stream_sparse_layout
+from .sparse import WINDOW, partition_heads, reverse_heads, stream_block_mask
 
 try:
     from ..operators.flashvsr_attn.flashvsr_attn import stream_block_sparse_attention
 except ImportError:  # needs Triton
     stream_block_sparse_attention = None
 
-
-@dataclass
-class AttentionRuntime:
-    token_shape: tuple[int, int, int]
-    frame_valid_mask: Optional[torch.Tensor] = None
-    freqs: Optional[torch.Tensor] = None
-    stream_cache: Optional[tuple[torch.Tensor, torch.Tensor]] = None
-    stream_topk: Optional[int] = None
-    stream_cache_blocks: int = 3
-    stream_block_size: int = 1
-    stream_ffn_chunk_tokens: int | None = None
-    stream_block_m: int = 128
-    stream_compact_cache: bool = False
-    stream_write_cache: bool = True
-    stream_release_workspaces: bool = False
+# upper bound for gathered key/value elements per ComfyUI attention call in the block-sparse fallback
+COMFY_SPARSE_GATHER_ELEMENTS = 1 << 26
 
 
-class RMSNorm(nn.Module):
-    def __init__(self, dim: int, eps: float = 1e-6):
-        super().__init__()
-        self.eps = eps
-        self.weight = nn.Parameter(torch.ones(dim))
-
-    def forward(self, x: torch.Tensor) -> torch.Tensor:
-        return comfy.rmsnorm.rms_norm(x, self.weight, self.eps)
-
-
-def build_block_causal_mask(
-    token_shape: tuple[int, int, int],
-    block_size_frames: int,
-    device: torch.device,
-    include_current_block: bool = True,
-) -> torch.Tensor:
-    frames, height, width = token_shape
-    frame_blocks = torch.arange(frames, device=device).div(block_size_frames, rounding_mode="floor")
-    token_blocks = frame_blocks.repeat_interleave(height * width)
-    if include_current_block:
-        return token_blocks[:, None] >= token_blocks[None, :]
-    return token_blocks[:, None] > token_blocks[None, :]
-
-
-class DenseSelfAttention(nn.Module):
-    def __init__(self, dim: int, num_heads: int, config: AttentionConfig, eps: float = 1e-6):
+class StreamSelfAttention(nn.Module):
+    def __init__(self, dim, num_heads, local_range, cache_windows, use_triton, eps=1e-6, dtype=None, device=None, operations=None):
         super().__init__()
         self.dim = dim
         self.num_heads = num_heads
         self.head_dim = dim // num_heads
-        self.config = config
-        self.q = nn.Linear(dim, dim)
-        self.k = nn.Linear(dim, dim)
-        self.v = nn.Linear(dim, dim)
-        self.o = nn.Linear(dim, dim)
-        self.norm_q = RMSNorm(dim, eps)
-        self.norm_k = RMSNorm(dim, eps)
+        self.local_range = local_range
+        self.cache_windows = cache_windows
+        self.use_triton = use_triton
+        self.q = operations.Linear(dim, dim, dtype=dtype, device=device)
+        self.k = operations.Linear(dim, dim, dtype=dtype, device=device)
+        self.v = operations.Linear(dim, dim, dtype=dtype, device=device)
+        self.o = operations.Linear(dim, dim, dtype=dtype, device=device)
+        self.norm_q = operations.RMSNorm(dim, eps=eps, dtype=dtype, device=device)
+        self.norm_k = operations.RMSNorm(dim, eps=eps, dtype=dtype, device=device)
+        self.comfy_attention = ComfyAttention()
 
-    def _heads(self, x: torch.Tensor) -> torch.Tensor:
-        batch, tokens, _ = x.shape
-        return x.view(batch, tokens, self.num_heads, self.head_dim).transpose(1, 2)
+    def _heads(self, x):
+        return x.view(x.shape[0], x.shape[1], self.num_heads, self.head_dim).transpose(1, 2)
 
-    def forward(self, x: torch.Tensor, runtime: AttentionRuntime) -> torch.Tensor:
-        q, k = apply_rope(self._heads(self.norm_q(self.q(x))), self._heads(self.norm_k(self.k(x))), runtime.freqs)
-        v = self._heads(self.v(x))
-        mask = None
-        if self.config.is_causal:
-            mask = build_block_causal_mask(
-                runtime.token_shape,
-                self.config.causal.block_size_frames,
-                x.device,
-                self.config.causal.include_current_block,
-            ).view(1, 1, x.shape[1], x.shape[1])
-        if runtime.frame_valid_mask is not None:
-            frames, height, width = runtime.token_shape
-            valid = runtime.frame_valid_mask.bool().repeat_interleave(height * width, dim=-1)
-            valid_mask = valid[:, None, :, None] & valid[:, None, None, :]
-            mask = valid_mask if mask is None else (mask & valid_mask)
-        output = run_attention(q, k, v, kernel=self.config.kernel, token_mask=mask)
-        output = output.transpose(1, 2).reshape(x.shape[0], x.shape[1], self.dim)
-        return self.o(output)
-
-    def forward_stream(
-        self, x: torch.Tensor, runtime: AttentionRuntime
-    ) -> tuple[torch.Tensor, tuple[torch.Tensor, torch.Tensor]]:
-        """Dense attention over the current chunk and its bounded KV history."""
-        frames, height, width = runtime.token_shape
-        q, k = apply_rope(self._heads(self.norm_q(self.q(x))), self._heads(self.norm_k(self.k(x))), runtime.freqs)
-        v = self._heads(self.v(x))
-        if runtime.stream_cache is not None:
-            cache_k, cache_v = runtime.stream_cache
-            k = torch.cat([cache_k.to(k), k], dim=2)
-            v = torch.cat([cache_v.to(v), v], dim=2)
-        output = run_attention(q, k, v, kernel=self.config.kernel)
-        tokens_per_frame = height * width
-        keep_frames = max(runtime.stream_cache_blocks, 1) * 2
-        keep_tokens = min(k.shape[2], keep_frames * tokens_per_frame)
-        next_cache = (k[:, :, -keep_tokens:].detach(), v[:, :, -keep_tokens:].detach())
-        output = output.transpose(1, 2).reshape(x.shape[0], x.shape[1], self.dim)
-        return self.o(output), next_cache
-
-
-class BlockSparseSelfAttention(DenseSelfAttention):
-    """Wan-style 3D-window draft mask with selectable sparse kernel."""
-
-    def _standard_layout(self, q_windows, k_windows, grid_shape, window):
-        return build_sparse_layout(q_windows, k_windows, grid_shape, window, self.config)
-
-    def _stream_local_range(self) -> int | None:
-        return self.config.sparse.local_range
-
-    def forward(self, x: torch.Tensor, runtime: AttentionRuntime) -> torch.Tensor:
-        q, k = apply_rope(self._heads(self.norm_q(self.q(x))), self._heads(self.norm_k(self.k(x))), runtime.freqs)
-        v = self._heads(self.v(x))
-        window = tuple(self.config.sparse.window_size)
-        q_windows, padded_shape, grid_shape = partition_heads(q, runtime.token_shape, window)
-        k_windows, _, _ = partition_heads(k, runtime.token_shape, window)
-        v_windows, _, _ = partition_heads(v, runtime.token_shape, window)
-        layout = self._standard_layout(q_windows, k_windows, grid_shape, window)
-        batch, heads, blocks, block_tokens, head_dim = q_windows.shape
-        q_flat = q_windows.view(batch, heads, blocks * block_tokens, head_dim)
-        k_flat = k_windows.view(batch, heads, blocks * block_tokens, head_dim)
-        v_flat = v_windows.view(batch, heads, blocks * block_tokens, head_dim)
-        output = run_attention(
-            q_flat,
-            k_flat,
-            v_flat,
-            kernel=self.config.kernel,
-            block_mask=layout.block_mask,
-            block_token_size=layout.block_token_size,
-        )
-        output = output.reshape(batch, heads, blocks, block_tokens, head_dim)
-        output = reverse_heads(output, runtime.token_shape, window, padded_shape)
-        if runtime.frame_valid_mask is not None:
-            frames, height, width = runtime.token_shape
-            valid = runtime.frame_valid_mask.bool().repeat_interleave(height * width, dim=-1)
-            output = output * valid[:, None, :, None].to(dtype=output.dtype)
-        output = output.transpose(1, 2).reshape(x.shape[0], x.shape[1], self.dim)
-        return self.o(output)
-
-    def forward_stream(
-        self, x: torch.Tensor, runtime: AttentionRuntime
-    ) -> tuple[torch.Tensor, tuple[torch.Tensor, torch.Tensor]]:
-        """FlashVSR 1.1 streaming attention with per-layer window KV cache."""
-        return self._forward_stream_impl(x, runtime, use_cache=True)
-
-    def _forward_stream_impl(
-        self,
-        x: torch.Tensor,
-        runtime: AttentionRuntime,
-        *,
-        use_cache: bool,
-        cache_temporal_windows: int | None = None,
-    ) -> tuple[torch.Tensor, tuple[torch.Tensor, torch.Tensor] | None]:
-        frames, height, width = runtime.token_shape
-        expected = 4
-        if frames != expected:
-            raise ValueError(
-                f"stream attention expects {expected} latent token frames, got {frames}"
-            )
-        window = tuple(self.config.sparse.window_size)
-        if any(size % win for size, win in zip(runtime.token_shape, window)):
-            raise ValueError(
-                f"stream token shape {runtime.token_shape} must be divisible by {window}"
-            )
-        q, k = apply_rope(self._heads(self.norm_q(self.q(x))), self._heads(self.norm_k(self.k(x))), runtime.freqs)
-        v = self._heads(self.v(x))
-        q_windows, padded_shape, grid_shape = partition_heads(q, runtime.token_shape, window)
-        k_windows, _, _ = partition_heads(k, runtime.token_shape, window)
-        v_windows, _, _ = partition_heads(v, runtime.token_shape, window)
-        if runtime.stream_release_workspaces:
-            # Window partition has its own storage. The unpartitioned Q/K/V
-            # are no longer consumed by this inference-only path.
-            del q, k, v
-        if use_cache and runtime.stream_cache is not None:
-            cache_k, cache_v = runtime.stream_cache
-            k_windows = torch.cat([cache_k.to(k_windows), k_windows], dim=2)
-            v_windows = torch.cat([cache_v.to(v_windows), v_windows], dim=2)
-        spatial = grid_shape[1] * grid_shape[2]
-        ratio = self.config.sparse.topk_ratio or 2.0
-        topk = runtime.stream_topk
-        if topk is None:
-            topk = int(spatial * spatial * ratio) - 1
-        layout = build_stream_sparse_layout(
-            q_windows,
-            k_windows,
-            temporal_windows=grid_shape[0],
-            spatial_grid=(grid_shape[1], grid_shape[2]),
-            topk=topk,
-            cache_temporal_groups=(
-                runtime.stream_cache_blocks
-                if cache_temporal_windows is None
-                else cache_temporal_windows
-            ),
-            temporal_block_size=runtime.stream_block_size,
-            local_range=self._stream_local_range(),
-            is_sparse=self.config.is_sparse,
-        )
+    def _comfy_block_sparse(self, q_windows, k_windows, v_windows, block_mask):
+        """Exact block-sparse attention as ComfyUI attention calls, one per group of query blocks with the same key block count."""
         batch, heads, query_blocks, block_tokens, head_dim = q_windows.shape
         key_blocks = k_windows.shape[2]
-        # Keep the explicitly selected stream backends distinct:
-        # ``block_sparse`` uses the BSA extension through run_attention(),
-        # while ``triton_block_sparse`` uses the dedicated Triton kernel.
-        use_triton_stream = self.config.kernel == "triton_block_sparse"
-        if use_triton_stream:
-            if stream_block_sparse_attention is None:
-                raise ImportError("kernel='triton_block_sparse' requires Triton")
-            output = stream_block_sparse_attention(
-                q_windows,
-                k_windows,
-                v_windows,
-                layout.block_mask,
-                ensure_nonempty=False,
-                block_m=runtime.stream_block_m,
-            )
+        q_rows = q_windows.reshape(-1, block_tokens, head_dim)
+        k_blocks = k_windows.reshape(batch * heads, key_blocks, block_tokens, head_dim)
+        v_blocks = v_windows.reshape(batch * heads, key_blocks, block_tokens, head_dim)
+        mask = block_mask.reshape(-1, key_blocks).cpu()
+        counts = mask.sum(dim=-1)
+        out = torch.empty_like(q_rows)
+        for count in counts.unique().tolist():
+            rows = (counts == count).nonzero().squeeze(1)
+            key_index = mask[rows].nonzero()[:, 1].view(-1, count).to(q_rows.device, non_blocking=True)
+            rows = rows.to(q_rows.device, non_blocking=True)
+            chunk = max(COMFY_SPARSE_GATHER_ELEMENTS // (count * block_tokens * head_dim), 1)
+            for start in range(0, rows.shape[0], chunk):
+                row = rows[start:start + chunk]
+                pair = row.div(query_blocks, rounding_mode="floor")[:, None]
+                index = key_index[start:start + chunk]
+                k_sel = k_blocks[pair, index].view(-1, 1, count * block_tokens, head_dim)
+                v_sel = v_blocks[pair, index].view(-1, 1, count * block_tokens, head_dim)
+                out[row] = optimized_attention(AttentionTensorContainer(q_rows[row].unsqueeze(1)), AttentionTensorContainer(k_sel), AttentionTensorContainer(v_sel), 1,
+                                               skip_reshape=True, skip_output_reshape=True, preferred_attention=self.comfy_attention).squeeze(1)
+        return out.view(batch, heads, query_blocks, block_tokens, head_dim)
+
+    def forward(self, x, freqs, token_shape, cache, topk, write_cache):
+        q, k = apply_rope(self._heads(self.norm_q(self.q(x))), self._heads(self.norm_k(self.k(x))), freqs)
+        q_windows = partition_heads(q, token_shape)
+        k_windows = partition_heads(k, token_shape)
+        v_windows = partition_heads(self._heads(self.v(x)), token_shape)
+        del q, k
+        if cache is not None:
+            k_windows = torch.cat([cache[0], k_windows], dim=2)
+            v_windows = torch.cat([cache[1], v_windows], dim=2)
+        grid_shape = tuple(size // window for size, window in zip(token_shape, WINDOW))
+        block_mask = stream_block_mask(q_windows, k_windows, grid_shape, topk, self.local_range)
+        if self.use_triton:
+            out = stream_block_sparse_attention(q_windows, k_windows, v_windows, block_mask, ensure_nonempty=False, block_m=128)
         else:
-            output = run_attention(
-                q_windows.reshape(batch, heads, query_blocks * block_tokens, head_dim),
-                k_windows.reshape(batch, heads, key_blocks * block_tokens, head_dim),
-                v_windows.reshape(batch, heads, key_blocks * block_tokens, head_dim),
-                kernel=self.config.kernel,
-                block_mask=layout.block_mask,
-                block_token_size=layout.block_token_size,
-            )
-        output = output.reshape(batch, heads, query_blocks, block_tokens, head_dim)
-        output = reverse_heads(output, runtime.token_shape, window, padded_shape)
+            out = self._comfy_block_sparse(q_windows, k_windows, v_windows, block_mask)
         next_cache = None
-        if use_cache and runtime.stream_write_cache and runtime.stream_compact_cache:
-            # The layout retains a contiguous suffix of complete temporal grids.
-            # Clone into compact storage: a view would retain the entire KV cat.
-            keep = layout.cache_indices.shape[2]
-            next_cache = tuple(
-                value[:, :, -keep:].detach().clone(memory_format=torch.contiguous_format)
-                for value in (k_windows, v_windows)
-            )
-        elif use_cache and runtime.stream_write_cache:
-            gather = layout.cache_indices[..., None, None].expand(
-                -1, -1, -1, block_tokens, head_dim
-            )
-            next_cache = (
-                torch.gather(k_windows, 2, gather).detach(),
-                torch.gather(v_windows, 2, gather).detach(),
-            )
-        output = output.transpose(1, 2).reshape(x.shape[0], x.shape[1], self.dim)
-        return self.o(output), next_cache
-
-
-class SlidingLocalSelfAttention(BlockSparseSelfAttention):
-    """Draft sparse spatial range with bidirectional fixed temporal groups."""
-
-    def _standard_layout(self, q_windows, k_windows, grid_shape, window):
-        return build_temporal_local_sparse_layout(
-            q_windows, k_windows, grid_shape, window, self.config
-        )
-
-    def _stream_local_range(self) -> int | None:
-        if self.config.sliding.spatial_mode == "local":
-            return self.config.sliding.local_range
-        return self.config.sparse.local_range
-
-    def forward_stream(
-        self, x: torch.Tensor, runtime: AttentionRuntime
-    ) -> tuple[
-        torch.Tensor,
-        tuple[torch.Tensor, torch.Tensor] | None,
-    ]:
-        if runtime.stream_block_size != self.config.sliding.temporal_block_size:
-            raise ValueError(
-                "hybrid_sliding stream block size must match the training "
-                "temporal block size"
-            )
-        if self.config.sliding.temporal_mode == "local":
-            # Fully local replacement layers are self-contained in the
-            # current four-latent group and do not persist KV.
-            output, _ = self._forward_stream_impl(x, runtime, use_cache=False)
-            return output, None
-        if self.config.sliding.temporal_mode == "short_causal":
-            return self._forward_stream_impl(
-                x,
-                runtime,
-                use_cache=True,
-                cache_temporal_windows=(
-                    self.config.sliding.cache_temporal_windows
-                ),
-            )
-        raise ValueError(
-            "SlidingLocalSelfAttention requires temporal_mode local or "
-            "short_causal"
-        )
+        if write_cache:
+            # the next chunk sees the last cache_windows complete temporal windows; copy them so the full K/V can be freed
+            keep = min(self.cache_windows * grid_shape[1] * grid_shape[2], k_windows.shape[2])
+            next_cache = (k_windows[:, :, -keep:].clone(memory_format=torch.contiguous_format), v_windows[:, :, -keep:].clone(memory_format=torch.contiguous_format))
+        out = reverse_heads(out.reshape(q_windows.shape), token_shape)
+        return self.o(out.transpose(1, 2).reshape(x.shape[0], x.shape[1], self.dim)), next_cache
 
 
 class CrossAttention(nn.Module):
-    def __init__(self, dim: int, context_dim: int, num_heads: int, eps: float = 1e-6):
+    def __init__(self, dim, num_heads, eps=1e-6, dtype=None, device=None, operations=None):
         super().__init__()
         self.num_heads = num_heads
         self.head_dim = dim // num_heads
-        self.q = nn.Linear(dim, dim)
-        self.k = nn.Linear(context_dim, dim)
-        self.v = nn.Linear(context_dim, dim)
-        self.o = nn.Linear(dim, dim)
-        self.norm_q = RMSNorm(dim, eps)
-        self.norm_k = RMSNorm(dim, eps)
+        self.q = operations.Linear(dim, dim, dtype=dtype, device=device)
+        self.k = operations.Linear(dim, dim, dtype=dtype, device=device)
+        self.v = operations.Linear(dim, dim, dtype=dtype, device=device)
+        self.o = operations.Linear(dim, dim, dtype=dtype, device=device)
+        self.norm_q = operations.RMSNorm(dim, eps=eps, dtype=dtype, device=device)
+        self.norm_k = operations.RMSNorm(dim, eps=eps, dtype=dtype, device=device)
+        self.comfy_attention = ComfyAttention()
 
-    def context_kv(self, context: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
+    def context_kv(self, context):
         batch = context.shape[0]
         k = self.norm_k(self.k(context)).view(batch, -1, self.num_heads, self.head_dim).transpose(1, 2)
         v = self.v(context).view(batch, -1, self.num_heads, self.head_dim).transpose(1, 2)
         return k, v
 
-    def forward(self, x: torch.Tensor, context: torch.Tensor | None, context_mask: torch.Tensor | None = None, kv: tuple[torch.Tensor, torch.Tensor] | None = None):
-        batch, tokens, dim = x.shape
-        q = self.norm_q(self.q(x)).view(
-            batch, tokens, self.num_heads, self.head_dim
-        ).transpose(1, 2)
-        k, v = kv if kv is not None else self.context_kv(context)
-        mask = None if context_mask is None else context_mask[:, None, None, :].bool()
-        out = F.scaled_dot_product_attention(q, k, v, attn_mask=mask)
-        return self.o(out.transpose(1, 2).reshape(batch, tokens, dim))
-
-
-def build_self_attention(dim: int, num_heads: int, config: AttentionConfig, eps: float):
-    config.validate()
-    if config.backend == "sliding_local":
-        return SlidingLocalSelfAttention(dim, num_heads, config, eps)
-    if config.is_sparse or config.backend == "sparse":
-        return BlockSparseSelfAttention(dim, num_heads, config, eps)
-    if config.backend == "dense":
-        return DenseSelfAttention(dim, num_heads, config, eps)
-    raise NotImplementedError(
-        f"Attention backend={config.backend!r} is not implemented"
-    )
+    def forward(self, x, context_kv):
+        q = self.norm_q(self.q(x)).view(x.shape[0], x.shape[1], self.num_heads, self.head_dim).transpose(1, 2)
+        # plain tensors: the context K/V are reused by every chunk of the run
+        out = optimized_attention(q, context_kv[0], context_kv[1], self.num_heads, skip_reshape=True, preferred_attention=self.comfy_attention)
+        return self.o(out)

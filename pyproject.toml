@@ -12,7 +12,7 @@ requires-python = ">=3.10"
 
 # torch, numpy, Pillow, safetensors and tqdm come from ComfyUI and are not listed,
 # so installing this never replaces the user's PyTorch build.
-dependencies = ["einops>=0.8", "huggingface_hub"]
+dependencies = ["huggingface_hub"]
 
 [project.urls]
 Repository = "https://github.com/DeeH0pe/deeh0pe-flashvsr-plus"
@@ -22,7 +22,4 @@ PublisherId = "deeh0pe"
 DisplayName = "FlashVSR+ (unofficial port)"
 
 [tool.setuptools.packages.find]
-include = ["inference*", "model_io*", "models*", "flashvsr_plus*"]
-
-[tool.setuptools.package-data]
-flashvsr_plus = ["py.typed"]
+include = ["inference*", "models*"]

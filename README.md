@@ -8,8 +8,14 @@ Unofficial ComfyUI nodes for [FlashVSR+](https://github.com/OpenImagingLab/Flash
 
 ### Unreleased
 
-- The Tiny Decoder runs its full-resolution layers two frames at a time. Decode VRAM on the RX 9070 XT test clip (tiles 128/24) went from 9.4 GB to 6.0 GB, with the same output.
-- The decoder picks the serial path from a corrected VRAM estimate (6 KB per output pixel).
+- The DiT and the Tiny Decoder are loaded, offloaded and streamed by ComfyUI's model management, including DynamicVRAM. The node's own offload, pinning, cache clearing and OOM retry code was removed.
+- The model code uses `comfy.ops`. int8 weights load through `comfy.ops.mixed_precision_ops`.
+- Cross-attention uses ComfyUI's attention.
+- The Tiny Decoder runs serially on ComfyUI's TAEHV blocks. The parallel decoder path was removed.
+- DiT tiles run one at a time.
+- New loader input `implementation`.
+- Peak dedicated VRAM on the RX 9070 XT test clip (tiles 128/24) went from 9.4 GB to 6.5 GB, one run from 19.9 s to 18.7 s.
+- `einops` is no longer a dependency. The upstream inference package (CLI, pipeline, Wan VAE) was removed.
 
 ### 1.0.0 (2026-12-03)
 
@@ -81,6 +87,7 @@ The int8 weights are not downloaded. Make them from the bf16 DiT:
 |---|---|
 | `mode` | `turbo` or `base`. |
 | `weights` | `bf16` uses `dit.safetensors`, `int8` uses `dit_int8.safetensors`. |
+| `implementation` | `own` uses the Triton sparse attention kernel, `comfy` uses ComfyUI attention (several times slower), `auto` picks `own` when Triton is available. |
 
 ### FlashVSR+ Upscale
 

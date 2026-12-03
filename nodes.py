@@ -7,33 +7,35 @@ import torch.nn.functional as F
 
 import comfy.model_management
 import comfy.model_patcher
+import comfy.model_prefetch
 import comfy.ops
 import comfy.utils
 import folder_paths
 from comfy_api.latest import ComfyExtension, io
 from huggingface_hub import hf_hub_download
 
-from .inference.config import INPUT_MULTIPLE, TEMPORAL_DOWNSAMPLE
-from .inference.loading import ModelPaths, build_model_bundle
-from .inference.postprocessing import WaveletColorCorrector
-from .inference.preprocessing import expand_for_temporal_compression, merge_temporal_output, repeat_last_frame, valid_frame_count
-from .inference.presets import INFERENCE_MODES, stream_config_for_mode
-from .inference.runners import StreamRunner
+from .inference.postprocessing.color_correction import WaveletColorCorrector
+from .inference.preprocessing.padding import repeat_last_frame, valid_frame_count
+from .inference.preprocessing.temporal import expand_for_temporal_compression, merge_temporal_output
 from .models.attention import stream_block_sparse_attention
+from .models.decoder import TinyDecoder
+from .models.dit import FlashVSRDiT
 
 MODELS_ROOT = os.path.join(folder_paths.models_dir, "FlashVSR_Plus")
 HF_REPO = "ruchangyao/FlashVSR_plus"
 PACKAGE_ROOT = os.path.dirname(os.path.abspath(__file__))
+MODES = ("turbo", "base")
+IMPLEMENTATIONS = ("auto", "own", "comfy")
+
+# output pixels are padded to the 128 px grid of the (2,8,8) sparse attention windows
+INPUT_MULTIPLE = 128
+SPATIAL_DOWNSAMPLE = 8
+TEMPORAL_DOWNSAMPLE = 4
+LATENT_CHANNELS = 16
+# latent frames per stream chunk
+CHUNK_LATENTS = 4
 
 FlashVSRPipe = io.Custom("FLASHVSR_PLUS_PIPE")
-
-
-def _config(mode, device=None, **kwargs):
-    config = stream_config_for_mode(mode, device=str(device or comfy.model_management.get_torch_device()), attn_kernel="comfy", **kwargs)
-    if stream_block_sparse_attention is not None:
-        # one fused launch per layer instead of the bucketed ComfyUI attention calls, 3-15x faster
-        config.attn_kernel = "triton_block_sparse"
-    return config
 
 
 def calculate_tile_coords(height, width, tile_size, overlap):
@@ -63,43 +65,25 @@ def create_feather_mask(height, width, overlap):
     return mask
 
 
-def load_int8_dit(dit, path, compute_dtype, device):
-    """Swap the int8 Linear layers of the checkpoint for ComfyUI mixed precision ops, load the rest as is."""
+def _load_state_dict(path, int8):
+    if not int8:
+        return comfy.utils.load_torch_file(path)
     if not os.path.isfile(path):
         raise FileNotFoundError(f"{path} is missing, create it with: python custom_nodes/FlashVSR_Plus/convert_int8.py {os.path.basename(os.path.dirname(path))}")
     sd, metadata = comfy.utils.load_torch_file(path, return_metadata=True)
     sd, _ = comfy.utils.convert_old_quants(sd, "", metadata)
-    layer_names = sorted(k[:-len(".comfy_quant")] for k in sd if k.endswith(".comfy_quant"))
-    if not layer_names:
+    if not any(k.endswith(".comfy_quant") for k in sd):
         raise RuntimeError(f"No quantized layers found in {path}, create it with convert_int8.py")
-    layers = {}
-    for name in layer_names:
-        prefix = name + "."
-        layers[name] = {k[len(prefix):]: sd.pop(k) for k in [k for k in sd if k.startswith(prefix)]}
-    missing, unexpected = dit.load_state_dict(sd, strict=False)
-    missing = [k for k in missing if not k.startswith("LQ_proj_in.") and k.rpartition(".")[0] not in layers]
+    return sd
+
+
+def _patcher(module, sd, load_device, offload_device, name):
+    comfy.model_management.archive_model_dtypes(module)
+    patcher = comfy.model_patcher.CoreModelPatcher(module, load_device=load_device, offload_device=offload_device)
+    missing, unexpected = module.load_state_dict(sd, strict=False, assign=patcher.is_dynamic())
     if missing or unexpected:
-        raise RuntimeError(f"{os.path.basename(path)} does not match the FlashVSR+ DiT: missing={missing[:5]}, unexpected={unexpected[:5]}")
-    ops = comfy.ops.mixed_precision_ops({"mixed_ops": True}, compute_dtype, disabled=comfy.ops.get_disabled_quant_formats(device))
-    for name, layer_sd in layers.items():
-        old = dit.get_submodule(name)
-        new = ops.Linear(old.in_features, old.out_features, bias=old.bias is not None)
-        result = new.load_state_dict(layer_sd, strict=False)
-        if result.missing_keys or result.unexpected_keys:
-            raise RuntimeError(f"Loading {name} failed: missing={result.missing_keys}, unexpected={result.unexpected_keys}")
-        parent, _, child = name.rpartition(".")
-        setattr(dit.get_submodule(parent) if parent else dit, child, new)
-    dit.to(dtype=compute_dtype)
-
-
-def _paths(mode, weights):
-    # mode and weights come from fixed option lists, the file names are fixed
-    return ModelPaths(
-        dit=os.path.join(MODELS_ROOT, mode, "dit.safetensors") if weights == "bf16" else None,
-        lq_projection=os.path.join(MODELS_ROOT, mode, "lq_proj_in.safetensors"),
-        context=os.path.join(PACKAGE_ROOT, "prompt_tensor", "posi_prompt.pth"),
-        tiny_decoder=os.path.join(MODELS_ROOT, "TCDecoder.ckpt"),
-    )
+        raise RuntimeError(f"{name} does not match FlashVSR+: missing={missing[:5]}, unexpected={unexpected[:5]}")
+    return patcher
 
 
 class FlashVSRPlusLoader(io.ComfyNode):
@@ -111,29 +95,103 @@ class FlashVSRPlusLoader(io.ComfyNode):
             category="FlashVSR+",
             description="Loads FlashVSR+ from models/FlashVSR_Plus/<mode>/{dit,lq_proj_in}.safetensors and models/FlashVSR_Plus/TCDecoder.ckpt, downloading missing files from Hugging Face.",
             inputs=[
-                io.Combo.Input("mode", options=list(INFERENCE_MODES), default="turbo"),
+                io.Combo.Input("mode", options=list(MODES), default="turbo"),
                 io.Combo.Input("weights", options=["bf16", "int8"], default="bf16", tooltip="int8 uses models/FlashVSR_Plus/<mode>/dit_int8.safetensors (create it with convert_int8.py), about 1.4 GB less VRAM."),
+                io.Combo.Input("implementation", options=list(IMPLEMENTATIONS), default="auto", optional=True,
+                               tooltip="own: Triton sparse attention kernel. comfy: ComfyUI attention, several times slower. auto: own if Triton is available."),
             ],
             outputs=[FlashVSRPipe.Output(display_name="pipe")],
         )
 
     @classmethod
-    def execute(cls, mode, weights="bf16") -> io.NodeOutput:
-        if mode not in INFERENCE_MODES or weights not in ("bf16", "int8"):
-            raise ValueError(f"Unknown FlashVSR+ mode {mode!r} or weights {weights!r}")
+    def execute(cls, mode, weights="bf16", implementation="auto") -> io.NodeOutput:
+        if mode not in MODES or weights not in ("bf16", "int8") or implementation not in IMPLEMENTATIONS:
+            raise ValueError(f"Unknown FlashVSR+ mode {mode!r}, weights {weights!r} or implementation {implementation!r}")
+        if implementation == "own" and stream_block_sparse_attention is None:
+            raise RuntimeError("FlashVSR+ implementation 'own' needs Triton, which could not be imported")
+        use_triton = implementation != "comfy" and stream_block_sparse_attention is not None
         load_device = comfy.model_management.get_torch_device()
         offload_device = comfy.model_management.unet_offload_device()
-        paths = _paths(mode, weights)
-        for path in (paths.dit, paths.lq_projection, paths.tiny_decoder):
-            if path is not None and not os.path.isfile(path):
+        dtype = torch.bfloat16
+        int8 = weights == "int8"
+        # mode and weights come from fixed option lists, the file names are fixed
+        dit_path = os.path.join(MODELS_ROOT, mode, "dit_int8.safetensors" if int8 else "dit.safetensors")
+        lq_path = os.path.join(MODELS_ROOT, mode, "lq_proj_in.safetensors")
+        decoder_path = os.path.join(MODELS_ROOT, "TCDecoder.ckpt")
+        for path in ((lq_path, decoder_path) if int8 else (dit_path, lq_path, decoder_path)):
+            if not os.path.isfile(path):
                 filename = os.path.relpath(path, MODELS_ROOT).replace(os.sep, "/")
                 logging.info(f"FlashVSR+: downloading {filename} from {HF_REPO}")
                 hf_hub_download(HF_REPO, filename, local_dir=MODELS_ROOT)
-        bundle = build_model_bundle(_config(mode, device=offload_device), paths).eval()
-        if weights == "int8":
-            load_int8_dit(bundle.denoiser, os.path.join(MODELS_ROOT, mode, "dit_int8.safetensors"), torch.bfloat16, load_device)
-        patchers = [comfy.model_patcher.ModelPatcher(module, load_device, offload_device) for module in (bundle.denoiser, bundle.decoder.module)]
-        return io.NodeOutput({"mode": mode, "weights": weights, "bundle": bundle, "patchers": patchers})
+
+        if int8:
+            operations = comfy.ops.mixed_precision_ops({"mixed_ops": True}, dtype, disabled=comfy.ops.get_disabled_quant_formats(load_device))
+        else:
+            operations = comfy.ops.pick_operations(dtype, dtype, load_device=load_device)
+        dit = FlashVSRDiT(mode == "turbo", use_triton, dtype=dtype, operations=operations)
+        sd = _load_state_dict(dit_path, int8)
+        sd.update({"LQ_proj_in." + k: v for k, v in comfy.utils.load_torch_file(lq_path).items()})
+        dit_patcher = _patcher(dit, sd, load_device, offload_device, os.path.basename(dit_path))
+        del sd
+
+        decoder = TinyDecoder().to(dtype)
+        decoder_patcher = _patcher(decoder, comfy.utils.load_torch_file(decoder_path), load_device, comfy.model_management.vae_offload_device(), "TCDecoder.ckpt")
+
+        prompt = torch.load(os.path.join(PACKAGE_ROOT, "prompt_tensor", "posi_prompt.pth"), map_location="cpu", weights_only=True).squeeze(0)
+        logging.info(f"FlashVSR+: {mode} ({weights}), {'Triton' if use_triton else 'ComfyUI'} sparse attention")
+        return io.NodeOutput({"mode": mode, "weights": weights, "dit": dit_patcher, "decoder": decoder_patcher, "prompt": prompt, "dtype": dtype})
+
+
+def _denoise(dit_patcher, lq, noise, prompt, cache_text_context, step, device, dtype):
+    """One-step stream denoise of one LQ tile, returns the latents on the CPU."""
+    dit = dit_patcher.model
+    batch = lq.shape[0]
+    chunks = noise.shape[2] // CHUNK_LATENTS
+    video = repeat_last_frame(lq, 1 + chunks * CHUNK_LATENTS * TEMPORAL_DOWNSAMPLE)
+    # top-k draft blocks per (2,8,8) window grid, as in FlashVSR 1.1
+    windows = (lq.shape[-2] // INPUT_MULTIPLE) * (lq.shape[-1] // INPUT_MULTIPLE)
+    topk = int(windows * windows * 2.5) - 1
+    timestep = torch.full((batch,), 1000, device=device, dtype=dtype)
+    context = prompt.to(device, dtype).expand(batch, -1, -1)
+    context_kv = dit.context_kv(context) if cache_text_context else None
+    lq_state = [None, None]
+    dit.LQ_proj_in.stream_forward(video[:, :, :1].to(device, dtype), lq_state)
+    caches = [None] * len(dit.blocks)
+    frames = CHUNK_LATENTS * TEMPORAL_DOWNSAMPLE
+    out = []
+    for i in range(chunks):
+        conditions = dit.LQ_proj_in.stream_forward(video[:, :, 1 + i * frames:1 + (i + 1) * frames].to(device, dtype), lq_state)
+        x = noise[:, :, i * CHUNK_LATENTS:(i + 1) * CHUNK_LATENTS].to(device, dtype)
+        prediction = dit.forward_stream(x, timestep, context_kv if cache_text_context else dit.context_kv(context), conditions, i, caches, topk,
+                                        write_cache=i < chunks - 1, prefetch=dit_patcher.is_dynamic())
+        out.append((x - prediction).cpu())
+        step()
+    return torch.cat(out, dim=2)
+
+
+def _decode(decoder, latents, cond, device, dtype):
+    """Decode in 4-latent chunks that share the decoder's temporal memory, returns [-1, 1] frames on the CPU."""
+    mem = [None] * len(decoder.decoder)
+    outputs = []
+    for start in range(0, latents.shape[2], CHUNK_LATENTS):
+        stop = min(start + CHUNK_LATENTS, latents.shape[2])
+        # the first latent covers 1 LQ frame, every later one 4
+        frame_start = 0 if start == 0 else start * TEMPORAL_DOWNSAMPLE - 3
+        frame_stop = stop * TEMPORAL_DOWNSAMPLE - 3
+        comfy.model_management.throw_exception_if_processing_interrupted()
+        out = decoder(latents[:, :, start:stop].to(device, dtype), cond[:, :, frame_start:frame_stop].to(device, dtype), mem)
+        outputs.append(out.mul_(2).sub_(1).cpu())
+    return torch.cat(outputs, dim=2)
+
+
+def _dit_memory(height, width):
+    # measured on gfx1201, bytes per padded output pixel of one tile
+    return height * width * 7500
+
+
+def _decoder_memory(height, width):
+    # measured on gfx1201, bytes per output pixel of one serial decoder tile
+    return height * width * 2000
 
 
 class FlashVSRPlusUpscale(io.ComfyNode):
@@ -166,47 +224,34 @@ class FlashVSRPlusUpscale(io.ComfyNode):
                 vae_tiled=False, vae_tile_size=128, vae_overlap=24, cache_text_context=True) -> io.NodeOutput:
         frames, height, width = images.shape[:3]
         out_h, out_w = round(height * scale), round(width * scale)
-        config = _config(pipe["mode"], seed=seed, temporal_compression=int(temporal_compression), color_correction=color_correction)
-        config.stream_cache_context = cache_text_context
-        config.validate()
-        bundle = pipe["bundle"]
         device = comfy.model_management.get_torch_device()
+        dtype = pipe["dtype"]
+        down = SPATIAL_DOWNSAMPLE
 
         video = images.movedim(-1, 1).float() * 2.0 - 1.0
         video = F.interpolate(video, size=(out_h, out_w), mode="bicubic", align_corners=False).clamp(-1.0, 1.0)
         video = F.pad(video, (0, -out_w % INPUT_MULTIPLE, 0, -out_h % INPUT_MULTIPLE), mode="replicate").movedim(0, 1).unsqueeze(0)
-        expansion = expand_for_temporal_compression(video, config.temporal_compression, model_compression=TEMPORAL_DOWNSAMPLE)
+        expansion = expand_for_temporal_compression(video, int(temporal_compression), model_compression=TEMPORAL_DOWNSAMPLE)
         lq = expansion.video[:, :, :valid_frame_count(expansion.video.shape[2], TEMPORAL_DOWNSAMPLE)]
-        down = config.spatial_downsample
         lat_h, lat_w = lq.shape[-2] // down, lq.shape[-1] // down
 
         # DiT tiles are on the 128 output pixel grid of the sparse attention windows
         dit_tiles = _latent_tiles(lat_h, lat_w, dit_tile_size * scale / down, dit_overlap * scale / down, INPUT_MULTIPLE // down) if dit_tiled else [(0, 0, lat_w, lat_h)]
         tile_h, tile_w = dit_tiles[0][3] - dit_tiles[0][1], dit_tiles[0][2] - dit_tiles[0][0]
-        memory_required = _estimate_memory(tile_h * down, tile_w * down)
-        comfy.model_management.load_models_gpu(pipe["patchers"], memory_required=memory_required, force_full_load=True)
-
-        # run as many DiT tiles per pass as fit in free VRAM, small tiles leave the GPU mostly idle
-        free = comfy.model_management.get_free_memory(device) - comfy.model_management.extra_reserved_memory()
-        batch = max(1, min(len(dit_tiles), int((free - _estimate_memory(0, 0)) // (memory_required - _estimate_memory(0, 0)))))
-        batches = [dit_tiles[i:i + batch] for i in range(0, len(dit_tiles), batch)]
+        with comfy.model_prefetch.pause_malloc_graph():
+            comfy.model_management.load_models_gpu([pipe["dit"]], memory_required=_dit_memory(tile_h * down, tile_w * down))
         vae_tiles = _latent_tiles(lat_h, lat_w, vae_tile_size * scale / down, vae_overlap * scale / down) if vae_tiled else [(0, 0, lat_w, lat_h)]
 
         logging.info(f"FlashVSR+: {pipe['mode']} ({pipe['weights']}), {frames} frames {width}x{height} -> {out_w}x{out_h} (x{scale:g}), "
                      f"temporal_compression {temporal_compression}, seed {seed}, color correction {'on' if color_correction else 'off'}, "
                      f"text K/V cache {'on' if cache_text_context else 'off'}")
-        logging.info(f"FlashVSR+: DiT tiling {_tiling_info(dit_tiled, dit_tiles, down, dit_overlap * scale)}" + (f", {batch} tiles per pass" if len(dit_tiles) > 1 else ""))
+        logging.info(f"FlashVSR+: DiT tiling {_tiling_info(dit_tiled, dit_tiles, down, dit_overlap * scale)}")
         logging.info(f"FlashVSR+: VAE tiling {_tiling_info(vae_tiled, vae_tiles, down, vae_overlap * scale)}")
 
-        chunk = config.streaming.chunk_latents
-        chunks = math.ceil(((lq.shape[2] - 1) // TEMPORAL_DOWNSAMPLE + 1) / chunk)
-        total = chunks * len(batches)
+        chunks = math.ceil(((lq.shape[2] - 1) // TEMPORAL_DOWNSAMPLE + 1) / CHUNK_LATENTS)
+        total = chunks * len(dit_tiles)
         pbar = comfy.utils.ProgressBar(total)
         done = 0
-
-        def progress(message):
-            comfy.model_management.throw_exception_if_processing_interrupted()
-            logging.debug(f"FlashVSR+: {message}")
 
         def step():
             nonlocal done
@@ -216,39 +261,37 @@ class FlashVSRPlusUpscale(io.ComfyNode):
             filled = 20 * done // total
             print(f"\rFlashVSR+ DiT: {done}/{total} |{'#' * filled}{'-' * (20 - filled)}| {100 * done / total:.1f}%", end="" if done < total else "\n", flush=True)
 
-        runner = StreamRunner(config, bundle)
-        dtype = runner._execution_dtype()
         # one noise field for the whole frame, so overlapping tiles start from the same noise
         generator = torch.Generator(device=device).manual_seed(seed)
-        noise = torch.cat([torch.randn(1, config.latent_channels, chunk, lat_h, lat_w, generator=generator, device=device, dtype=dtype).cpu() for _ in range(chunks)], dim=2)
+        noise = torch.cat([torch.randn(1, LATENT_CHANNELS, CHUNK_LATENTS, lat_h, lat_w, generator=generator, device=device, dtype=dtype).cpu() for _ in range(chunks)], dim=2)
 
         # ComfyUI disables cuDNN/MIOpen on AMD unless COMFYUI_ENABLE_MIOPEN is set, which leaves the
-        # LQ projection and decoder Conv3d on the slow fallback (about 3.5x slower on gfx1201)
+        # LQ projection and decoder convolutions on the slow fallback (about 3.5x slower on gfx1201)
         cudnn_enabled = torch.backends.cudnn.enabled
         torch.backends.cudnn.enabled = True
         try:
-            latents = torch.zeros(1, config.latent_channels, noise.shape[2], lat_h, lat_w)
+            latents = torch.zeros(1, LATENT_CHANNELS, noise.shape[2], lat_h, lat_w)
             weight = torch.zeros(lat_h, lat_w)
             mask = create_feather_mask(tile_h, tile_w, round(dit_overlap * scale / down) if len(dit_tiles) > 1 else 0)
-            for group in batches:
-                tile_lq = torch.cat([lq[..., y1 * down:y2 * down, x1 * down:x2 * down] for x1, y1, x2, y2 in group])
-                tile_noise = torch.cat([noise[..., y1:y2, x1:x2] for x1, y1, x2, y2 in group])
-                result = runner.run(tile_lq, bundle.context, progress=progress, step=step, noise=tile_noise, decode=False).video
-                for tile, (x1, y1, x2, y2) in zip(result, group):
-                    latents[..., y1:y2, x1:x2] += tile.float() * mask
-                    weight[y1:y2, x1:x2] += mask
+            for x1, y1, x2, y2 in dit_tiles:
+                tile = _denoise(pipe["dit"], lq[..., y1 * down:y2 * down, x1 * down:x2 * down], noise[..., y1:y2, x1:x2], pipe["prompt"], cache_text_context, step, device, dtype)
+                latents[..., y1:y2, x1:x2] += tile.float() * mask
+                weight[y1:y2, x1:x2] += mask
             latents = (latents / weight).to(dtype)
-            del noise, result
+            del noise
 
             cond = repeat_last_frame(lq, latents.shape[2] * TEMPORAL_DOWNSAMPLE - 3)
+            vae_h, vae_w = vae_tiles[0][3] - vae_tiles[0][1], vae_tiles[0][2] - vae_tiles[0][0]
+            with comfy.model_prefetch.pause_malloc_graph():
+                comfy.model_management.load_models_gpu([pipe["decoder"]], memory_required=_decoder_memory(vae_h * down, vae_w * down))
+            decoder = pipe["decoder"].model
             if len(vae_tiles) == 1:
-                decoded = bundle.decoder.decode(latents, lq_video=cond).video
+                decoded = _decode(decoder, latents, cond, device, dtype)
             else:
                 decoded = None
                 weight = torch.zeros(lq.shape[-2], lq.shape[-1])
                 for x1, y1, x2, y2 in vae_tiles:
-                    comfy.model_management.throw_exception_if_processing_interrupted()
-                    tile = bundle.decoder.decode(latents[..., y1:y2, x1:x2], lq_video=cond[..., y1 * down:y2 * down, x1 * down:x2 * down]).video
+                    tile = _decode(decoder, latents[..., y1:y2, x1:x2], cond[..., y1 * down:y2 * down, x1 * down:x2 * down], device, dtype)
                     if decoded is None:
                         decoded = torch.zeros(*tile.shape[:3], lq.shape[-2], lq.shape[-1])
                     mask = create_feather_mask(tile.shape[-2], tile.shape[-1], round(vae_overlap * scale))
@@ -258,17 +301,12 @@ class FlashVSRPlusUpscale(io.ComfyNode):
         finally:
             torch.backends.cudnn.enabled = cudnn_enabled
 
-        decoded = merge_temporal_output(decoded[:, :, :lq.shape[2]], expansion, mode=config.temporal_merge, gaussian_sigma=config.temporal_gaussian_sigma)
+        decoded = merge_temporal_output(decoded[:, :, :lq.shape[2]], expansion, mode="gaussian", gaussian_sigma=1.0)
         decoded = decoded[:, :, :expansion.source_frames]
         if color_correction:
-            decoded = WaveletColorCorrector(levels=config.color_correction.levels, chunk_size=config.color_correction.chunk_size)(decoded, video[:, :, :decoded.shape[2]])
+            decoded = WaveletColorCorrector(levels=5, chunk_size=16)(decoded, video[:, :, :decoded.shape[2]])
         out = decoded[0, :, :frames, :out_h, :out_w].movedim(0, -1).float().add(1.0).mul(0.5).clamp(0.0, 1.0)
         return io.NodeOutput(out.to(comfy.model_management.intermediate_device()))
-
-
-def _estimate_memory(height, width):
-    # measured on gfx1201 with CK attention: ~7.5 KB per padded output pixel on top of the weights
-    return height * width * 7500 + 512 * 1024 * 1024
 
 
 def _tiling_info(enabled, tiles, down, overlap):

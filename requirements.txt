@@ -1,5 +1,2 @@
 # Runs inside ComfyUI, which already provides torch, numpy, Pillow, safetensors and tqdm.
-einops>=0.8
 huggingface_hub
-# Optional, only for the command line video file input/output:
-# opencv-python-headless imageio imageio-ffmpeg

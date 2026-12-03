@@ -1,32 +1,15 @@
-from __future__ import annotations
-
 import torch
 
 from comfy.ldm.flux.math import rope
 
 
-def sinusoidal_embedding_1d(dim: int, position: torch.Tensor) -> torch.Tensor:
-    if dim % 2:
-        raise ValueError("Sinusoidal embedding dimension must be even")
-    # FlashVSR 1.1/Wan computes this in float64 and casts back to the
-    # timestep dtype. Keeping that detail matters for BF16 checkpoint parity.
-    frequencies = torch.outer(
-        position.to(torch.float64).flatten(),
-        torch.pow(
-            10000.0,
-            -torch.arange(dim // 2, device=position.device, dtype=torch.float64)
-            / (dim // 2),
-        ),
-    )
+def sinusoidal_embedding_1d(dim, position):
+    # computed in float64 and cast back to the timestep dtype like Wan, needed for bf16 parity
+    frequencies = torch.outer(position.to(torch.float64).flatten(), torch.pow(10000.0, -torch.arange(dim // 2, device=position.device, dtype=torch.float64) / (dim // 2)))
     return torch.cat([frequencies.cos(), frequencies.sin()], dim=-1).to(position.dtype)
 
 
-def rope_freqs_3d(
-    shape: tuple[int, int, int],
-    head_dim: int,
-    device: torch.device,
-    temporal_offset: int = 0,
-) -> torch.Tensor:
+def rope_freqs_3d(shape, head_dim, device, temporal_offset=0):
     """Wan 3D RoPE as ComfyUI freqs_cis [1,1,S,head_dim/2,2,2] for comfy.ldm.flux.math.apply_rope."""
     frames, height, width = shape
     pairs = head_dim // 2

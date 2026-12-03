@@ -129,8 +129,12 @@ class TinyDecoder:
         return value
 
     @torch.inference_mode()
-    def decode_stream_segment(self, latents, lq_video, *, first: bool = False):
-        """Decode one contiguous segment while retaining TinyDecoder memory."""
+    def decode_stream_segment(self, latents, lq_video, *, first: bool = False, state=None):
+        """Decode one contiguous segment while retaining TinyDecoder memory.
+
+        The returned state is that memory; pass it back to continue a stream
+        other than the one decoded last, e.g. one per spatial tile.
+        """
         if first:
             self.reset()
             self.last_auto_fallbacks = 0
@@ -145,7 +149,7 @@ class TinyDecoder:
             candidates = [("serial", False)]
         # Snapshot the incoming history so an OOM retry cannot lose preceding
         # segments or reuse partially updated temporal memory.
-        saved = [None if x is None else x.detach().cpu().clone() for x in self.module.mem]
+        saved = state if state is not None else [None if x is None else x.detach().cpu().clone() for x in self.module.mem]
         for name, use_parallel in candidates:
             self.module.mem = [None if x is None else x.to(device) for x in saved]
             try:
@@ -165,7 +169,7 @@ class TinyDecoder:
             # No decoder activations remain on GPU while DiT resumes.
             self.module.mem = [None if x is None else x.detach().cpu().clone()
                                for x in self.module.mem]
-            return DecodeResult(value.mul_(2).sub_(1), None)
+            return DecodeResult(value.mul_(2).sub_(1), self.module.mem)
         raise RuntimeError("Tiny Decoder produced no output")
 
     def decode(

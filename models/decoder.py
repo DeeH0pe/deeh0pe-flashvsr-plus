@@ -31,18 +31,22 @@ class TinyDecoder(nn.Module):
             nn.Upsample(scale_factor=2), TGrow(128, 2), conv(128, 128, bias=False), relu,
             conv(128, 128, bias=False), relu, conv(128, 3),
         )
+        # the blocks before the first and after the last MemBlock work per frame, they run on whole frame groups
+        memblocks = [i for i, block in enumerate(self.decoder) if isinstance(block, MemBlock)]
+        self.head, self.tail = memblocks[0], memblocks[-1] + 1
 
     def forward(self, latents, cond, mem):
         """latents [B,16,T,h,w] and their LQ frames cond [B,3,F,H,W] -> [B,3,F,H,W], about [0, 1].
         mem is the per-run temporal memory, [None] * len(self.decoder) before the first chunk."""
         first = all(m is None for m in mem)
         x = torch.cat([pixel_unshuffle_cond(cond), latents.transpose(1, 2)], dim=2)
+        x = self.decoder[:self.head](x.flatten(0, 1)).unflatten(0, x.shape[:2])
         out = []
-        work = deque((xt, 0) for xt in x.unbind(1))
+        work = deque((xt, self.head) for xt in x.unbind(1))
         while work:
             xt, i = work.popleft()
-            if i == len(self.decoder):
-                out.append(xt)
+            if i == self.tail:
+                out.extend(self.decoder[self.tail:](xt).unflatten(0, (xt.shape[0], -1)).unbind(1))
                 continue
             block = self.decoder[i]
             if isinstance(block, MemBlock):

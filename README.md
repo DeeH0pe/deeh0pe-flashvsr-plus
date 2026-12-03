@@ -12,9 +12,10 @@ Unofficial ComfyUI nodes for [FlashVSR+](https://github.com/OpenImagingLab/Flash
 - The model code uses `comfy.ops`. int8 weights load through `comfy.ops.mixed_precision_ops`.
 - Cross-attention uses ComfyUI's attention.
 - The Tiny Decoder runs serially on ComfyUI's TAEHV blocks. The parallel decoder path was removed.
+- The Tiny Decoder layers before the first and after the last MemBlock run on several frames at once.
 - DiT tiles run one at a time.
 - New loader input `implementation`.
-- Peak dedicated VRAM on the RX 9070 XT test clip (tiles 128/24) went from 9.4 GB to 6.5 GB, one run from 19.9 s to 18.7 s.
+- Peak dedicated VRAM on the RX 9070 XT test clip (tiles 128/24) went from 9.4 GB to 6.5 GB, one run from 19.9 s to 16.8 s.
 - `einops` is no longer a dependency. The upstream inference package (CLI, pipeline, Wan VAE) was removed.
 
 ### 1.0.0 (2026-12-03)

@@ -147,7 +147,7 @@ class FlashVSRPlusUpscale(io.ComfyNode):
                 io.Float.Input("scale", default=4.0, min=1.0, max=8.0, step=0.5),
                 io.Combo.Input("temporal_compression", options=["1", "2", "4"], default="4", tooltip="Lower to 2 or 1 for videos with large motion."),
                 io.Boolean.Input("color_correction", default=False),
-                io.Int.Input("seed", default=1, min=0, max=0xffffffffffffffff),
+                io.Int.Input("seed", default=1, min=0, max=0xffffffffffffffff, control_after_generate=True),
                 io.Boolean.Input("dit_tiled", default=False, tooltip="Run the DiT on spatial tiles of the clip and blend their latents."),
                 io.Int.Input("dit_tile_size", default=128, min=32, max=2048, step=16, tooltip="DiT tile size in input pixels, rounded up to the model's 128 output pixel grid."),
                 io.Int.Input("dit_overlap", default=24, min=0, max=512, step=8, tooltip="Overlap between DiT tiles in input pixels."),

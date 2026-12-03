@@ -1,19 +1,15 @@
 import logging
 import math
 import os
-from fractions import Fraction
-
-import av
 import torch
 import torch.nn.functional as F
-from av.video.reformatter import ColorPrimaries, ColorRange, Colorspace, ColorTrc
 
 import comfy.model_management
 import comfy.model_patcher
 import comfy.ops
 import comfy.utils
 import folder_paths
-from comfy_api.latest import ComfyExtension, io, ui
+from comfy_api.latest import ComfyExtension, io
 
 from .inference.config import INPUT_MULTIPLE, TEMPORAL_DOWNSAMPLE
 from .inference.loading import ModelPaths, build_model_bundle
@@ -313,66 +309,6 @@ class FlashVSRPlusUpscale(io.ComfyNode):
         return io.NodeOutput(out)
 
 
-class FlashVSRPlusUpscaleToVideo(io.ComfyNode):
-    @classmethod
-    def define_schema(cls):
-        return io.Schema(
-            node_id="FlashVSRPlusUpscaleToVideo",
-            display_name="FlashVSR+ Upscale To Video",
-            category="FlashVSR+",
-            description="Upscales and encodes the frames to an H.264 mp4 in the output folder as they are decoded, so long clips never have to fit in RAM.",
-            inputs=_upscale_inputs() + [
-                io.Float.Input("fps", default=24.0, min=1.0, max=240.0, step=1.0),
-                io.String.Input("filename_prefix", default="video/FlashVSR+"),
-                io.Audio.Input("audio", optional=True),
-            ],
-            is_output_node=True,
-        )
-
-    @classmethod
-    def execute(cls, pipe, images, fps, filename_prefix, audio=None, **settings) -> io.NodeOutput:
-        out_h, out_w = _output_size(images, settings["scale"])
-        # yuv420p needs even dimensions
-        out_h, out_w = out_h - out_h % 2, out_w - out_w % 2
-        folder, filename, counter, subfolder, _ = folder_paths.get_save_image_path(filename_prefix, folder_paths.get_output_directory(), out_w, out_h)
-        file = f"{filename}_{counter:05}_.mp4"
-        frame_rate = Fraction(round(fps * 1000), 1000)
-        with av.open(os.path.join(folder, file), mode="w") as output:
-            stream = output.add_stream("h264", rate=frame_rate)
-            stream.width, stream.height, stream.pix_fmt = out_w, out_h, "yuv420p"
-            stream.options = {"crf": "18"}
-            _set_bt709(stream.codec_context)
-            # every stream has to exist before the first packet is written
-            if audio is not None:
-                sample_rate = int(audio["sample_rate"])
-                waveform = audio["waveform"][0, :, :math.ceil(sample_rate / frame_rate * images.shape[0])]
-                layout = {1: "mono", 2: "stereo", 6: "5.1"}.get(waveform.shape[0], "stereo")
-                audio_stream = output.add_stream("aac", rate=sample_rate, layout=layout)
-
-            def write(frames):
-                for frame in (frames[:, :out_h, :out_w] * 255).clamp(0, 255).byte().numpy():
-                    frame = av.VideoFrame.from_ndarray(frame, format="rgb24").reformat(format="yuv420p", dst_colorspace=Colorspace.ITU709)
-                    _set_bt709(frame)
-                    output.mux(stream.encode(frame))
-
-            _upscale(pipe, images, write, **settings)
-            output.mux(stream.encode(None))
-            if audio is not None:
-                frame = av.AudioFrame.from_ndarray(waveform.float().cpu().contiguous().numpy(), format="fltp", layout=layout)
-                frame.sample_rate, frame.pts = sample_rate, 0
-                output.mux(audio_stream.encode(frame))
-                output.mux(audio_stream.encode(None))
-        return io.NodeOutput(ui=ui.PreviewVideo([ui.SavedResult(file, subfolder, io.FolderType.output)]))
-
-
-def _set_bt709(target):
-    # same tags as ComfyUI's Save Video for sRGB
-    target.color_primaries = ColorPrimaries.BT709
-    target.color_trc = ColorTrc.IEC61966_2_1
-    target.colorspace = Colorspace.ITU709
-    target.color_range = ColorRange.MPEG
-
-
 def _estimate_memory(height, width):
     # measured on gfx1201 with CK attention: ~7.5 KB per padded output pixel on top of the weights
     return height * width * 7500 + 512 * 1024 * 1024
@@ -398,7 +334,7 @@ def _latent_tiles(height, width, tile, overlap, multiple=1):
 
 class FlashVSRPlusExtension(ComfyExtension):
     async def get_node_list(self) -> list[type[io.ComfyNode]]:
-        return [FlashVSRPlusLoader, FlashVSRPlusUpscale, FlashVSRPlusUpscaleToVideo]
+        return [FlashVSRPlusLoader, FlashVSRPlusUpscale]
 
 
 async def comfy_entrypoint() -> FlashVSRPlusExtension:

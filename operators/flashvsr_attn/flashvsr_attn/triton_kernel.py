@@ -132,9 +132,9 @@ def stream_block_sparse_attention(
     *,
     ensure_nonempty: bool = True,
     block_m: int = 128,
-    block_n: int = 128,
+    block_n: int | None = None,
     num_warps: int | None = None,
-    num_stages: int = 2,
+    num_stages: int | None = None,
 ) -> torch.Tensor:
     """Run FlashVSR stream block-sparse attention.
 
@@ -150,6 +150,11 @@ def stream_block_sparse_attention(
     )
     if not q_windows.is_cuda:
         raise RuntimeError("flashvsr_attn Triton backend requires CUDA")
+    # on RDNA4 (gfx1201) 64-token key tiles in a single stage run 2-4x faster than the CUDA tuning
+    if block_n is None:
+        block_n = 64 if torch.version.hip else 128
+    if num_stages is None:
+        num_stages = 1 if torch.version.hip else 2
     if block_m not in (64, 128) or 128 % block_m:
         raise ValueError("block_m must be 64 or 128 for the 128-token stream block")
     if block_n not in (64, 128) or 128 % block_n:

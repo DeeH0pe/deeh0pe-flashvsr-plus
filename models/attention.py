@@ -20,8 +20,8 @@ from .attention_backends.sparse import partition_heads, reverse_heads
 from .attention_backends.sparse import build_stream_sparse_layout
 
 try:
-    from flashvsr_attn import stream_block_sparse_attention
-except ImportError:  # Optional inference-only backend.
+    from ..operators.flashvsr_attn.flashvsr_attn import stream_block_sparse_attention
+except ImportError:  # needs Triton
     stream_block_sparse_attention = None
 
 
@@ -227,12 +227,7 @@ class BlockSparseSelfAttention(DenseSelfAttention):
         use_triton_stream = self.config.kernel == "triton_block_sparse"
         if use_triton_stream:
             if stream_block_sparse_attention is None:
-                raise ImportError(
-                    "kernel='triton_block_sparse' requires the optional "
-                    "flashvsr-attn package; install it with "
-                    "pip install -e /path/to/flashvsr_attn "
-                    "--no-build-isolation --no-deps"
-                )
+                raise ImportError("kernel='triton_block_sparse' requires Triton")
             output = stream_block_sparse_attention(
                 q_windows,
                 k_windows,

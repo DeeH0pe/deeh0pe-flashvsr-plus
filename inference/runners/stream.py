@@ -81,19 +81,6 @@ class StreamRunner(BaseRunner):
             dtype=dtype,
         )
 
-    @staticmethod
-    def _append_conditions(
-        accumulated: list[torch.Tensor] | None,
-        current: list[torch.Tensor] | None,
-    ) -> list[torch.Tensor] | None:
-        if current is None:
-            return accumulated
-        if accumulated is None:
-            return list(current)
-        if len(accumulated) != len(current):
-            raise ValueError("LQ projection returned inconsistent layer counts")
-        return [torch.cat([old, new], dim=1) for old, new in zip(accumulated, current)]
-
     def _project_lq_chunk(
         self,
         lq_video: torch.Tensor,
@@ -103,29 +90,13 @@ class StreamRunner(BaseRunner):
         dtype: torch.dtype,
         frame_offset: int = 0,
     ) -> list[torch.Tensor]:
-        projection = getattr(self.bundle.denoiser, "LQ_proj_in", None)
-        if projection is None or not hasattr(projection, "stream_forward"):
-            raise TypeError("FlashVSR stream inference requires LQProjection.stream_forward")
-        conditions = None
+        projection = self.bundle.denoiser.LQ_proj_in
         if process_index == 0:
-            first = lq_video[:, :, :1].to(device=device, dtype=dtype)
-            conditions = self._append_conditions(
-                conditions, projection.stream_forward(first)
-            )
-            del first
-        chunk_latents = self.config.streaming.chunk_latents
-        for inner in range(chunk_latents):
-            latent_index = process_index * chunk_latents + inner
-            start = 1 + latent_index * TEMPORAL_DOWNSAMPLE - frame_offset
-            end = start + TEMPORAL_DOWNSAMPLE
-            clip = lq_video[:, :, start:end].to(device=device, dtype=dtype)
-            conditions = self._append_conditions(
-                conditions, projection.stream_forward(clip)
-            )
-            del clip
-        if conditions is None:
-            raise RuntimeError("LQ projection produced no stream conditions")
-        return conditions
+            # conv2 warm-up on the first frame, returns no tokens
+            projection.stream_forward(lq_video[:, :, :1].to(device=device, dtype=dtype))
+        frames = self.config.streaming.chunk_latents * TEMPORAL_DOWNSAMPLE
+        start = 1 + process_index * frames - frame_offset
+        return projection.stream_forward(lq_video[:, :, start:start + frames].to(device=device, dtype=dtype))
 
     @torch.inference_mode()
     def run(

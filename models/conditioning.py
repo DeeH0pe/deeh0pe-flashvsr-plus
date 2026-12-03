@@ -99,7 +99,8 @@ class LQProjection(nn.Module):
         """Process one FlashVSR 1.1 LQ chunk while preserving causal conv state.
 
         The first call is the conv2 warm-up and intentionally returns ``None``.
-        Every subsequent complete 4-frame call returns one latent-token frame.
+        Every subsequent call takes a multiple of 4 frames and returns one
+        latent-token frame per 4 frames.
         """
         if video_clip.ndim != 5:
             raise ValueError(f"LQProjection expects [B,C,F,H,W], got {video_clip.shape}")
@@ -110,9 +111,9 @@ class LQProjection(nn.Module):
                 )
             first = video_clip[:, :, :1].repeat(1, 1, 3, 1, 1)
             video_clip = torch.cat([first, video_clip], dim=2)
-        elif video_clip.shape[2] != 4:
+        elif video_clip.shape[2] % 4:
             raise ValueError(
-                f"later LQ stream chunks must contain 4 frames, got {video_clip.shape[2]}"
+                f"later LQ stream chunks must contain a multiple of 4 frames, got {video_clip.shape[2]}"
             )
 
         x = self.pixel_shuffle(video_clip)

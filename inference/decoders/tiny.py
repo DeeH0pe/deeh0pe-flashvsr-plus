@@ -122,7 +122,8 @@ class TinyDecoder:
                 show_progress_bar=False,
                 cond=current_lq,
             ).transpose(1, 2)
-            outputs.append(current.detach().to("cpu"))
+            # the Tiny Decoder produces about [0, 1], scale to [-1, 1] on the device
+            outputs.append(current.mul_(2).sub_(1).to("cpu"))
             del current_latents, current_lq, current
         value = torch.cat(outputs, dim=2)
         outputs.clear()
@@ -165,7 +166,7 @@ class TinyDecoder:
             # No decoder activations remain on GPU while DiT resumes.
             self.module.mem = [None if x is None else x.detach().cpu().clone()
                                for x in self.module.mem]
-            return DecodeResult(value.mul_(2).sub_(1), None)
+            return DecodeResult(value, None)
         raise RuntimeError("Tiny Decoder produced no output")
 
     def decode(
@@ -217,8 +218,6 @@ class TinyDecoder:
                         torch.cuda.empty_cache()
                     continue
                 self.last_execution_mode = mode
-                # The original Tiny Decoder produces approximately [0,1].
-                value = value.mul(2).sub(1)
                 return DecodeResult(value, None)
             if last_error is not None:
                 raise last_error

@@ -14,9 +14,9 @@ First release. Changes from upstream [FlashVSR+](https://github.com/OpenImagingL
 - ComfyUI model management: the DiT and the decoder are loaded and offloaded through `ModelPatcher`, and the weights live in `models/FlashVSR_Plus/`.
 - Spatial tiling, set separately for the DiT and the decoder, with cosine-blended overlaps. Equal-sized DiT tiles are batched to fill free VRAM.
 - Optional int8 DiT weights (ConvRot, via Comfy Kitchen), about 1.4 GB less VRAM.
-- ComfyUI's RoPE, RMSNorm and AdaLN helpers in the DiT (RoPE and AdaLN run on Comfy Kitchen kernels). The in-tree Triton sparse attention kernel is used when Triton is available, with ComfyUI attention as a fallback.
+- ComfyUI's RoPE, RMSNorm and AdaLN helpers in the DiT. The in-tree Triton sparse attention kernel is used when Triton is available, with ComfyUI attention as a fallback.
 - The cross-attention K/V of the fixed text prompt are computed once per run.
-- Runs on AMD ROCm, including Windows. ComfyUI turns MIOpen off on AMD by default. The Upscale node turns it back on for its own run, because the Conv3d layers are much slower without it.
+- Runs on AMD ROCm, including Windows. The Upscale node enables MIOpen for its own run.
 - Faster runs: no per-layer host syncs in sparse attention, one LQ projection call per stream chunk, the allocator cache is kept between decoder tiles, and the Tiny Decoder output is scaled on the GPU. On the RX 9070 XT test clip (tiles 128/24), one run went from 31.4 s to 19.0 s.
 - Missing model files are downloaded from Hugging Face on first use.
 - Example workflow in `example_workflow/`.

@@ -37,6 +37,8 @@ def _config(mode, device=None, **kwargs):
 
 
 def calculate_tile_coords(height, width, tile_size, overlap):
+    # the feather mask ramps over at most half a tile, a larger overlap only leaves gaps or adds tiles
+    overlap = min(overlap, tile_size // 2)
     stride = max(1, tile_size - overlap)
     rows = max(1, math.ceil((height - overlap) / stride))
     cols = max(1, math.ceil((width - overlap) / stride))
@@ -218,7 +220,7 @@ class FlashVSRPlusUpscale(io.ComfyNode):
         dtype = runner._execution_dtype()
         # one noise field for the whole frame, so overlapping tiles start from the same noise
         generator = torch.Generator(device=device).manual_seed(seed)
-        noise = torch.cat([torch.randn(1, config.latent_channels, chunk, lat_h, lat_w, generator=generator, device=device, dtype=dtype) for _ in range(chunks)], dim=2)
+        noise = torch.cat([torch.randn(1, config.latent_channels, chunk, lat_h, lat_w, generator=generator, device=device, dtype=dtype).cpu() for _ in range(chunks)], dim=2)
 
         # ComfyUI disables cuDNN/MIOpen on AMD unless COMFYUI_ENABLE_MIOPEN is set, which leaves the
         # LQ projection and decoder Conv3d on the slow fallback (about 3.5x slower on gfx1201)

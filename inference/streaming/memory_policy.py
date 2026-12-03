@@ -172,7 +172,7 @@ def choose_stream_cache_offload(
             enabled = not no_fits
         if capacity_mib is None and not reasons:
             reason = "VRAM information unavailable; keep cache on GPU"
-        elif not no_fits and not reasons:
+        elif no_fits and not reasons:
             reason = "estimated peak fits available VRAM"
         else:
             reason = "; ".join(reasons)

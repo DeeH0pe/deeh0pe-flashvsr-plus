@@ -124,7 +124,7 @@ def _apply_parallel_chunk(
             # Carry the last input feature at this MemBlock into the next
             # stream chunk. This preserves the temporal dependency of the
             # serial executor across stream calls.
-            mem[i] = _x[:, -1]
+            mem[i] = _x[:, -1].clone()
         else:
             x = _apply_block(b, (x,))
     NT, C_out, H_out, W_out = x.shape

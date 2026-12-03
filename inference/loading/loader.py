@@ -89,7 +89,7 @@ def _build_decoder_module(config: InferenceConfig, paths: ModelPaths, factories:
             )
             if isinstance(state, dict) and "decoder" in state:
                 state = state["decoder"]
-            module.load_state_dict(state, strict=False)
+            module.load_state_dict(state)
     return module
 
 

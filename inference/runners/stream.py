@@ -39,7 +39,7 @@ def _offload_caches(bundle, state, device):
 
 
 
-def merge_segment_groups(value, factor, *, first, mode, sigma):
+def _merge_segment_groups(value, factor, *, first, mode, sigma):
     if factor == 1:
         return value
     if first:
@@ -142,7 +142,7 @@ class StreamRunner(BaseRunner):
     ) -> RunnerOutput:
         input_stream = lq_video if isinstance(lq_video, TemporalVideoStream) else None
         if input_stream is not None:
-            if decode and self.config.decoder.decode_every == "auto":
+            if self.config.decoder.decode_every == "auto":
                 raise ValueError("Iterative input requires numeric decode_every")
             lq_video = input_stream.window(0, 1)
         self._validate_video(lq_video)
@@ -296,20 +296,20 @@ class StreamRunner(BaseRunner):
                         # LQ groups contain repeated source frames. Select one
                         # directly to preserve the exact color reference.
                         if decoded_latent_offset == 0:
-                            segment_video = merge_segment_groups(
+                            segment_video = _merge_segment_groups(
                                 segment_video, factor, first=True,
                                 mode=self.config.temporal_merge,
                                 sigma=self.config.temporal_gaussian_sigma)
-                            reference = merge_segment_groups(
+                            reference = _merge_segment_groups(
                                 reference, factor, first=True,
                                 mode="first",
                                 sigma=self.config.temporal_gaussian_sigma)
                         else:
-                            segment_video = merge_segment_groups(
+                            segment_video = _merge_segment_groups(
                                 segment_video, factor, first=False,
                                 mode=self.config.temporal_merge,
                                 sigma=self.config.temporal_gaussian_sigma)
-                            reference = merge_segment_groups(
+                            reference = _merge_segment_groups(
                                 reference, factor, first=False,
                                 mode="first",
                                 sigma=self.config.temporal_gaussian_sigma)
@@ -340,8 +340,6 @@ class StreamRunner(BaseRunner):
                     if input_stream is not None:
                         input_stream.release_before(stop)
                     del segment, decoded, decoder_lq, reference, segment_video
-                if input_stream is not None and not decode:
-                    input_stream.release_before(1 + (process_index + 1) * chunk_latents * TEMPORAL_DOWNSAMPLE)
                 state.chunk_index = process_index + 1
                 if step is not None:
                     step()
@@ -355,8 +353,7 @@ class StreamRunner(BaseRunner):
                     input_stream.source_frames if output_frame_limit is None
                     else min(output_frame_limit, input_stream.source_frames)
                 )
-                if decode_limit is not None:
-                    total_decode_segments = (padded_latents + decode_limit - 1) // decode_limit
+                total_decode_segments = (padded_latents + decode_limit - 1) // decode_limit
             # DiT KV is not used by the decoder. Drop all 30 layers before
             # allocating the first VAE tile.
             if state.attention_cache_transfer_stream is not None:
@@ -394,11 +391,11 @@ class StreamRunner(BaseRunner):
                 factor = TEMPORAL_DOWNSAMPLE // self.config.temporal_compression
                 if decode_limit is not None and factor > 1:
                     if decoded_latent_offset == 0:
-                        segment_video = merge_segment_groups(segment_video, factor, first=True, mode=self.config.temporal_merge, sigma=self.config.temporal_gaussian_sigma)
-                        reference = merge_segment_groups(reference, factor, first=True, mode="first", sigma=self.config.temporal_gaussian_sigma)
+                        segment_video = _merge_segment_groups(segment_video, factor, first=True, mode=self.config.temporal_merge, sigma=self.config.temporal_gaussian_sigma)
+                        reference = _merge_segment_groups(reference, factor, first=True, mode="first", sigma=self.config.temporal_gaussian_sigma)
                     else:
-                        segment_video = merge_segment_groups(segment_video, factor, first=False, mode=self.config.temporal_merge, sigma=self.config.temporal_gaussian_sigma)
-                        reference = merge_segment_groups(reference, factor, first=False, mode="first", sigma=self.config.temporal_gaussian_sigma)
+                        segment_video = _merge_segment_groups(segment_video, factor, first=False, mode=self.config.temporal_merge, sigma=self.config.temporal_gaussian_sigma)
+                        reference = _merge_segment_groups(reference, factor, first=False, mode="first", sigma=self.config.temporal_gaussian_sigma)
                 if output_frame_limit is not None:
                     segment_video = segment_video[:, :, :max(output_frame_limit - produced_frames, 0)]
                 if segment_color is not None and segment_video.shape[2]:

@@ -4,7 +4,11 @@ Unofficial ComfyUI nodes for [FlashVSR+](https://github.com/OpenImagingLab/Flash
 
 > This is a modified version of [OpenImagingLab/FlashVSR_Plus](https://github.com/OpenImagingLab/FlashVSR_Plus), released under the Apache-2.0 license. It is not affiliated with or endorsed by the original authors. The model, the paper and the weights are theirs. See [Credits](#credits).
 
-## Changes from upstream
+## Changelog
+
+### 1.0.0 (2026-12-03)
+
+First release. Changes from upstream [FlashVSR+](https://github.com/OpenImagingLab/FlashVSR_Plus):
 
 - Two ComfyUI nodes (V3 schema): **FlashVSR+ Loader** and **FlashVSR+ Upscale**, working on regular `IMAGE` batches.
 - ComfyUI model management: the DiT and the decoder are loaded and offloaded through `ModelPatcher`, and the weights live in `models/FlashVSR_Plus/`.
@@ -13,6 +17,10 @@ Unofficial ComfyUI nodes for [FlashVSR+](https://github.com/OpenImagingLab/Flash
 - ComfyUI's RoPE, RMSNorm and AdaLN helpers in the DiT (RoPE and AdaLN run on Comfy Kitchen kernels). The in-tree Triton sparse attention kernel is used when Triton is available, with ComfyUI attention as a fallback.
 - The cross-attention K/V of the fixed text prompt are computed once per run.
 - Runs on AMD ROCm, including Windows. ComfyUI turns MIOpen off on AMD by default. The Upscale node turns it back on for its own run, because the Conv3d layers are much slower without it.
+- Faster runs: no per-layer host syncs in sparse attention, one LQ projection call per stream chunk, the allocator cache is kept between decoder tiles, and the Tiny Decoder output is scaled on the GPU. On the RX 9070 XT test clip (tiles 128/24), one run went from 31.4 s to 19.0 s.
+- Missing model files are downloaded from Hugging Face on first use.
+- Example workflow in `example_workflow/`.
+- Published on the Comfy Registry as `deeh0pe-flashvsr-plus`.
 - The `v1` preset was removed. The upstream CLI and Python API are not maintained here.
 
 ## Requirements

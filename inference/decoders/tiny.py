@@ -56,12 +56,10 @@ class TinyDecoder:
 
     @staticmethod
     def _decoder_workspace_mib(height: int, width: int) -> float:
-        # Calibrated from the 2K/89-frame RTX 4090 run: full temporal parallel
-        # decoding requested about 7.5 GiB for one four-latent stream chunk.
-        # The estimate only orders the two candidates; auto still has an OOM
-        # fallback to serial execution.
-        area_ratio = (height * width) / (1536 * 2560)
-        return 7680.0 * area_ratio
+        # measured on gfx1201: about 6 KB per output pixel for one four-latent chunk.
+        # Windows pages to shared memory instead of raising OOM, so the serial
+        # fallback below never triggers there and this check has to hold
+        return height * width * 6 / 1024
 
     def _auto_candidates(
         self,

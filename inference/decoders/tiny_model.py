@@ -18,6 +18,9 @@ import torch.nn.init as init
 
 TWorkItem = namedtuple("TWorkItem", ("input_tensor", "block_index"))
 
+# input frames per call of the per-frame decoder tail, each one becomes 2 output frames
+TAIL_FRAMES = 2
+
 # ----------------------------
 # Utility / building blocks
 # ----------------------------
@@ -111,7 +114,10 @@ def _apply_parallel_chunk(
     x = x.reshape(N * T, C, H, W)
     if channels_last:
         x = x.contiguous(memory_format=torch.channels_last)
-    for i, b in enumerate(tqdm(model, disable=not show_progress_bar)):
+    # the layers after the last MemBlock work per frame, run them on a few frames at a time
+    # so the full resolution activations of the whole chunk never exist at once
+    tail = max(i for i, b in enumerate(model) if isinstance(b, MemBlock)) + 1
+    for i, b in enumerate(tqdm(model[:tail], disable=not show_progress_bar)):
         if isinstance(b, MemBlock):
             NT, C, H, W = x.shape
             T = NT // N
@@ -127,6 +133,7 @@ def _apply_parallel_chunk(
             mem[i] = _x[:, -1].clone()
         else:
             x = _apply_block(b, (x,))
+    x = torch.cat([model[tail:](s) for s in x.split(TAIL_FRAMES)])
     NT, C_out, H_out, W_out = x.shape
     return x.view(N, NT // N, C_out, H_out, W_out), mem
 

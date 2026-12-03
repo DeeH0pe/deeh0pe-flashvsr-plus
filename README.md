@@ -6,6 +6,11 @@ Unofficial ComfyUI nodes for [FlashVSR+](https://github.com/OpenImagingLab/Flash
 
 ## Changelog
 
+### Unreleased
+
+- The Tiny Decoder runs its full-resolution layers two frames at a time. Decode VRAM on the RX 9070 XT test clip (tiles 128/24) went from 9.4 GB to 6.0 GB, with the same output.
+- The decoder picks the serial path from a corrected VRAM estimate (6 KB per output pixel).
+
 ### 1.0.0 (2026-12-03)
 
 First release. Changes from upstream [FlashVSR+](https://github.com/OpenImagingLab/FlashVSR_Plus):

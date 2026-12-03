@@ -10,7 +10,7 @@ Unofficial ComfyUI nodes for [FlashVSR+](https://github.com/OpenImagingLab/Flash
 - ComfyUI model management: the DiT and the decoder are loaded and offloaded through `ModelPatcher`, and the weights live in `models/FlashVSR_Plus/`.
 - Spatial tiling, set separately for the DiT and the decoder, with cosine-blended overlaps. Equal-sized DiT tiles are batched to fill free VRAM.
 - Optional int8 DiT weights (ConvRot, via Comfy Kitchen), about 1.4 GB less VRAM.
-- Comfy Kitchen RoPE, RMSNorm and AdaLN in the DiT. The in-tree Triton sparse attention kernel is used when Triton is available, with ComfyUI attention as a fallback.
+- ComfyUI's RoPE, RMSNorm and AdaLN helpers in the DiT (RoPE and AdaLN run on Comfy Kitchen kernels). The in-tree Triton sparse attention kernel is used when Triton is available, with ComfyUI attention as a fallback.
 - The cross-attention K/V of the fixed text prompt are computed once per run.
 - Runs on AMD ROCm, including Windows. ComfyUI turns MIOpen off on AMD by default. The Upscale node turns it back on for its own run, because the Conv3d layers are much slower without it.
 - The `v1` preset was removed. The upstream CLI and Python API are not maintained here.
@@ -33,7 +33,7 @@ pip install -r FlashVSR_Plus/requirements.txt
 
 ## Model files
 
-The loader downloads missing files from [ruchangyao/FlashVSR_plus](https://huggingface.co/ruchangyao/FlashVSR_plus/tree/main) the first time it runs. That is about 6.8 GB per preset plus 190 MB for `TCDecoder.ckpt`. Set `HF_HUB_OFFLINE=1` to turn this off. To download them manually, place them like this:
+The loader downloads missing files from [ruchangyao/FlashVSR_plus](https://huggingface.co/ruchangyao/FlashVSR_plus/tree/main) the first time it runs. That is about 6.8 GB per preset plus 190 MB for `TCDecoder.ckpt`. Set `HF_HUB_OFFLINE=1` to turn this off. Missing files then raise an error. To download them manually, place them like this:
 
 ```text
 ComfyUI/models/FlashVSR_Plus/
@@ -57,7 +57,7 @@ The int8 weights are not downloaded. Make them from the bf16 DiT:
    ```bash
    python custom_nodes/FlashVSR_Plus/convert_int8.py turbo   # or: base
    ```
-   This writes `dit_int8.safetensors` next to `dit.safetensors`.
+   This writes `dit_int8.safetensors` next to `dit.safetensors`. The script always reads and writes `ComfyUI/models/FlashVSR_Plus/<mode>/`, so it does not follow a different models folder set with `--base-directory`.
 3. Select `weights = int8` in the loader. After that, you can delete `dit.safetensors` if you want to free the space.
 
 ## Nodes

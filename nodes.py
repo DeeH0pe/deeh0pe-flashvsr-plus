@@ -14,10 +14,10 @@ from comfy_api.latest import ComfyExtension, io
 
 from .inference.config import INPUT_MULTIPLE, TEMPORAL_DOWNSAMPLE
 from .inference.loading import ModelPaths, build_model_bundle
-from .inference.pipeline import FlashVSRInferencePipeline
-from .inference.preprocessing.padding import target_frame_count
+from .inference.postprocessing import WaveletColorCorrector
+from .inference.preprocessing import expand_for_temporal_compression, merge_temporal_output, repeat_last_frame, valid_frame_count
 from .inference.presets import INFERENCE_MODES, stream_config_for_mode
-from .inference.request import InferenceRequest
+from .inference.runners import StreamRunner
 
 MODELS_ROOT = os.path.join(folder_paths.models_dir, "FlashVSR_Plus")
 PACKAGE_ROOT = os.path.dirname(os.path.abspath(__file__))
@@ -133,51 +133,52 @@ class FlashVSRPlusUpscale(io.ComfyNode):
                 io.Image.Input("images"),
                 io.Float.Input("scale", default=4.0, min=1.0, max=8.0, step=0.5),
                 io.Combo.Input("temporal_compression", options=["1", "2", "4"], default="4", tooltip="Lower to 2 or 1 for videos with large motion."),
-                io.Int.Input("decode_every", default=0, min=0, max=1024, step=4, tooltip="0 decodes the whole video at once, a multiple of 4 decodes in segments to save memory."),
                 io.Boolean.Input("color_correction", default=False),
                 io.Int.Input("seed", default=1, min=0, max=0xffffffffffffffff),
-                io.Int.Input("tile_size", default=0, min=0, max=2048, step=16, tooltip="Tile size in input pixels, 0 processes the whole frame at once. Each tile runs the whole clip."),
-                io.Int.Input("tile_overlap", default=24, min=0, max=512, step=8, tooltip="Overlap between tiles in input pixels, blended with a feather mask."),
+                io.Boolean.Input("dit_tiled", default=False, tooltip="Run the DiT on spatial tiles of the clip and blend their latents."),
+                io.Int.Input("dit_tile_size", default=128, min=32, max=2048, step=16, tooltip="DiT tile size in input pixels, rounded up to the model's 128 output pixel grid."),
+                io.Int.Input("dit_overlap", default=24, min=0, max=512, step=8, tooltip="Overlap between DiT tiles in input pixels."),
+                io.Boolean.Input("vae_tiled", default=False, tooltip="Decode spatial tiles of the latent and blend the images."),
+                io.Int.Input("vae_tile_size", default=128, min=32, max=2048, step=16, tooltip="Decoder tile size in input pixels."),
+                io.Int.Input("vae_overlap", default=24, min=0, max=512, step=8, tooltip="Overlap between decoder tiles in input pixels."),
                 io.Boolean.Input("cache_text_context", default=True, tooltip="Compute the cross-attention keys/values of the fixed text prompt once per run instead of for every chunk."),
             ],
             outputs=[io.Image.Output()],
         )
 
     @classmethod
-    def execute(cls, pipe, images, scale, temporal_compression, decode_every, color_correction, seed, tile_size=0, tile_overlap=24, cache_text_context=True) -> io.NodeOutput:
+    def execute(cls, pipe, images, scale, temporal_compression, color_correction, seed, dit_tiled=False, dit_tile_size=128, dit_overlap=24,
+                vae_tiled=False, vae_tile_size=128, vae_overlap=24, cache_text_context=True) -> io.NodeOutput:
         frames, height, width = images.shape[:3]
         out_h, out_w = round(height * scale), round(width * scale)
-        compression = int(temporal_compression)
-        config = _config(
-            pipe["mode"],
-            seed=seed,
-            decode_every=decode_every or "auto",
-            temporal_compression=compression,
-            color_correction=color_correction,
-        )
+        config = _config(pipe["mode"], seed=seed, temporal_compression=int(temporal_compression), color_correction=color_correction)
         config.stream_cache_context = cache_text_context
+        config.validate()
         bundle = pipe["bundle"]
-        tiles = calculate_tile_coords(height, width, tile_size, tile_overlap) if 0 < tile_size < max(height, width) else [(0, 0, width, height)]
+        device = comfy.model_management.get_torch_device()
 
-        tile_h = round(min(height, tile_size or height) * scale)
-        tile_w = round(min(width, tile_size or width) * scale)
-        memory_required = _estimate_memory(tile_h + -tile_h % INPUT_MULTIPLE, tile_w + -tile_w % INPUT_MULTIPLE)
+        video = images.movedim(-1, 1).float() * 2.0 - 1.0
+        video = F.interpolate(video, size=(out_h, out_w), mode="bicubic", align_corners=False).clamp(-1.0, 1.0)
+        video = F.pad(video, (0, -out_w % INPUT_MULTIPLE, 0, -out_h % INPUT_MULTIPLE), mode="replicate").movedim(0, 1).unsqueeze(0)
+        expansion = expand_for_temporal_compression(video, config.temporal_compression, model_compression=TEMPORAL_DOWNSAMPLE)
+        lq = expansion.video[:, :, :valid_frame_count(expansion.video.shape[2], TEMPORAL_DOWNSAMPLE)]
+        down = config.spatial_downsample
+        lat_h, lat_w = lq.shape[-2] // down, lq.shape[-1] // down
+
+        # DiT tiles are on the 128 output pixel grid of the sparse attention windows
+        dit_tiles = _latent_tiles(lat_h, lat_w, dit_tile_size * scale / down, dit_overlap * scale / down, INPUT_MULTIPLE // down) if dit_tiled else [(0, 0, lat_w, lat_h)]
+        tile_h, tile_w = dit_tiles[0][3] - dit_tiles[0][1], dit_tiles[0][2] - dit_tiles[0][0]
+        memory_required = _estimate_memory(tile_h * down, tile_w * down)
         comfy.model_management.load_models_gpu(pipe["patchers"], memory_required=memory_required, force_full_load=True)
 
-        # run as many equally sized tiles per pass as fit in free VRAM, small tiles leave the GPU mostly idle
-        device = comfy.model_management.get_torch_device()
+        # run as many DiT tiles per pass as fit in free VRAM, small tiles leave the GPU mostly idle
         free = comfy.model_management.get_free_memory(device) - comfy.model_management.extra_reserved_memory()
-        batch = max(1, min(len(tiles), int((free - _estimate_memory(0, 0)) // (memory_required - _estimate_memory(0, 0)))))
-        groups = {}
-        for x1, y1, x2, y2 in tiles:
-            out_tile = (round(x1 * scale), round(y1 * scale), round(x2 * scale), round(y2 * scale))
-            groups.setdefault((out_tile[3] - out_tile[1], out_tile[2] - out_tile[0]), []).append(((x1, y1, x2, y2), out_tile))
-        batches = [group[i:i + batch] for group in groups.values() for i in range(0, len(group), batch)]
+        batch = max(1, min(len(dit_tiles), int((free - _estimate_memory(0, 0)) // (memory_required - _estimate_memory(0, 0)))))
+        batches = [dit_tiles[i:i + batch] for i in range(0, len(dit_tiles), batch)]
 
-        # same chunk count as StreamRunner: frames on the model's temporal grid, 4 latents per chunk
-        expanded = 1 + (target_frame_count(frames, compression) - 1) * (TEMPORAL_DOWNSAMPLE // compression)
-        latents = (expanded - 1) // TEMPORAL_DOWNSAMPLE + 1
-        total = math.ceil(latents / config.streaming.chunk_latents) * len(batches)
+        chunk = config.streaming.chunk_latents
+        chunks = math.ceil(((lq.shape[2] - 1) // TEMPORAL_DOWNSAMPLE + 1) / chunk)
+        total = chunks * len(batches)
         pbar = comfy.utils.ProgressBar(total)
         done = 0
 
@@ -193,27 +194,54 @@ class FlashVSRPlusUpscale(io.ComfyNode):
             filled = 20 * done // total
             print(f"\rFlashVSR+ DiT: {done}/{total} |{'#' * filled}{'-' * (20 - filled)}| {100 * done / total:.1f}%", end="" if done < total else "\n", flush=True)
 
-        pipeline = FlashVSRInferencePipeline(config, bundle)
+        runner = StreamRunner(config, bundle)
+        dtype = runner._execution_dtype()
+        # one noise field for the whole frame, so overlapping tiles start from the same noise
+        generator = torch.Generator(device=device).manual_seed(seed)
+        noise = torch.cat([torch.randn(1, config.latent_channels, chunk, lat_h, lat_w, generator=generator, device=device, dtype=dtype) for _ in range(chunks)], dim=2)
+
         # ComfyUI disables cuDNN/MIOpen on AMD unless COMFYUI_ENABLE_MIOPEN is set, which leaves the
         # LQ projection and decoder Conv3d on the slow fallback (about 3.5x slower on gfx1201)
         cudnn_enabled = torch.backends.cudnn.enabled
         torch.backends.cudnn.enabled = True
         try:
-            if len(tiles) == 1:
-                out = _upscale(pipeline, bundle, images[None], out_h, out_w, progress, step)[0]
+            latents = torch.zeros(1, config.latent_channels, noise.shape[2], lat_h, lat_w)
+            weight = torch.zeros(lat_h, lat_w)
+            mask = create_feather_mask(tile_h, tile_w, round(dit_overlap * scale / down) if len(dit_tiles) > 1 else 0)
+            for group in batches:
+                tile_lq = torch.cat([lq[..., y1 * down:y2 * down, x1 * down:x2 * down] for x1, y1, x2, y2 in group])
+                tile_noise = torch.cat([noise[..., y1:y2, x1:x2] for x1, y1, x2, y2 in group])
+                result = runner.run(tile_lq, bundle.context, progress=progress, step=step, noise=tile_noise, decode=False).video
+                for tile, (x1, y1, x2, y2) in zip(result, group):
+                    latents[..., y1:y2, x1:x2] += tile.float() * mask
+                    weight[y1:y2, x1:x2] += mask
+            latents = (latents / weight).to(dtype)
+            del noise, result
+
+            cond = repeat_last_frame(lq, latents.shape[2] * TEMPORAL_DOWNSAMPLE - 3)
+            vae_tiles = _latent_tiles(lat_h, lat_w, vae_tile_size * scale / down, vae_overlap * scale / down) if vae_tiled else [(0, 0, lat_w, lat_h)]
+            if len(vae_tiles) == 1:
+                decoded = bundle.decoder.decode(latents, lq_video=cond).video
             else:
-                out = torch.zeros(frames, out_h, out_w, 3)
-                weight = torch.zeros(out_h, out_w, 1)
-                for group in batches:
-                    tile_out_h, tile_out_w = group[0][1][3] - group[0][1][1], group[0][1][2] - group[0][1][0]
-                    upscaled = _upscale(pipeline, bundle, torch.stack([images[:, y1:y2, x1:x2] for (x1, y1, x2, y2), _ in group]), tile_out_h, tile_out_w, progress, step)
-                    mask = create_feather_mask(tile_out_h, tile_out_w, round(tile_overlap * scale))[..., None]
-                    for tile, (_, (ox1, oy1, ox2, oy2)) in zip(upscaled, group):
-                        out[:, oy1:oy2, ox1:ox2] += tile * mask
-                        weight[oy1:oy2, ox1:ox2] += mask
-                out /= weight
+                decoded = None
+                weight = torch.zeros(lq.shape[-2], lq.shape[-1])
+                for x1, y1, x2, y2 in vae_tiles:
+                    comfy.model_management.throw_exception_if_processing_interrupted()
+                    tile = bundle.decoder.decode(latents[..., y1:y2, x1:x2], lq_video=cond[..., y1 * down:y2 * down, x1 * down:x2 * down]).video
+                    if decoded is None:
+                        decoded = torch.zeros(*tile.shape[:3], lq.shape[-2], lq.shape[-1])
+                    mask = create_feather_mask(tile.shape[-2], tile.shape[-1], round(vae_overlap * scale))
+                    decoded[..., y1 * down:y2 * down, x1 * down:x2 * down] += tile.float() * mask
+                    weight[y1 * down:y2 * down, x1 * down:x2 * down] += mask
+                decoded /= weight
         finally:
             torch.backends.cudnn.enabled = cudnn_enabled
+
+        decoded = merge_temporal_output(decoded[:, :, :lq.shape[2]], expansion, mode=config.temporal_merge, gaussian_sigma=config.temporal_gaussian_sigma)
+        decoded = decoded[:, :, :expansion.source_frames]
+        if color_correction:
+            decoded = WaveletColorCorrector(levels=config.color_correction.levels, chunk_size=config.color_correction.chunk_size)(decoded, video[:, :, :decoded.shape[2]])
+        out = decoded[0, :, :frames, :out_h, :out_w].movedim(0, -1).float().add(1.0).mul(0.5).clamp(0.0, 1.0)
         return io.NodeOutput(out.to(comfy.model_management.intermediate_device()))
 
 
@@ -222,17 +250,12 @@ def _estimate_memory(height, width):
     return height * width * 7500 + 512 * 1024 * 1024
 
 
-def _upscale(pipeline, bundle, images, out_h, out_w, progress, step):
-    # [tiles, F, H, W, 3] -> [tiles, F, out_h, out_w, 3], all tiles run as one batch
-    tiles, frames = images.shape[:2]
-    pad_h, pad_w = -out_h % INPUT_MULTIPLE, -out_w % INPUT_MULTIPLE
-    video = images.flatten(0, 1).movedim(-1, 1).float() * 2.0 - 1.0
-    video = F.interpolate(video, size=(out_h, out_w), mode="bicubic", align_corners=False).clamp(-1.0, 1.0)
-    video = F.pad(video, (0, pad_w, 0, pad_h), mode="replicate")
-    video = video.unflatten(0, (tiles, frames)).movedim(1, 2)
-    result = pipeline.infer(InferenceRequest(lq_video=video, context=bundle.context), progress=progress, step=step)
-    out = result.video[:, :, :frames, :out_h, :out_w].movedim(1, -1)
-    return out.float().add(1.0).mul(0.5).clamp(0.0, 1.0).cpu()
+def _latent_tiles(height, width, tile, overlap, multiple=1):
+    # tile and overlap in latent pixels, the tile is rounded up to a multiple of `multiple`
+    tile = math.ceil(tile / multiple) * multiple
+    if tile >= max(height, width):
+        return [(0, 0, width, height)]
+    return calculate_tile_coords(height, width, tile, round(overlap))
 
 
 class FlashVSRPlusExtension(ComfyExtension):

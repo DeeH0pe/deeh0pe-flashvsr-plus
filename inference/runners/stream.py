@@ -137,6 +137,8 @@ class StreamRunner(BaseRunner):
         step: Callable[[], None] | None = None,
         segment_writer=None,
         output_frame_limit: int | None = None,
+        noise: torch.Tensor | None = None,
+        decode: bool = True,
     ) -> RunnerOutput:
         input_stream = lq_video if isinstance(lq_video, TemporalVideoStream) else None
         if input_stream is not None:
@@ -144,6 +146,8 @@ class StreamRunner(BaseRunner):
                 raise ValueError("Iterative input requires numeric decode_every")
             lq_video = input_stream.window(0, 1)
         self._validate_video(lq_video)
+        if not decode and self.config.decoder.decode_every != "auto":
+            raise ValueError("decode=False requires decode_every='auto'")
         if self.config.num_inference_steps != 1:
             raise ValueError("cached stream inference supports exactly one denoising step")
         source_frames = lq_video.shape[2]
@@ -246,12 +250,15 @@ class StreamRunner(BaseRunner):
                     dtype=dtype,
                     frame_offset=frame_offset,
                 )
-                current = self._stream_noise_chunk(
-                    lq_video,
-                    chunk_latents,
-                    generator=generator,
-                    device=device,
-                    dtype=dtype,
+                current = (
+                    noise[:, :, process_index * chunk_latents:(process_index + 1) * chunk_latents].to(device=device, dtype=dtype)
+                    if noise is not None else self._stream_noise_chunk(
+                        lq_video,
+                        chunk_latents,
+                        generator=generator,
+                        device=device,
+                        dtype=dtype,
+                    )
                 )
                 # No subsequent chunk can consume this cache. Avoid the final
                 # KV gather/copy while preserving the denoiser output exactly.
@@ -358,6 +365,9 @@ class StreamRunner(BaseRunner):
                 torch.cuda.empty_cache()
             if progress is not None and decode_limit is None:
                 progress("DiT stream inference complete")
+            if not decode:
+                # the caller decodes, e.g. after blending spatial tiles of the latent
+                return RunnerOutput(torch.cat(pending_latents, dim=2), {"runner": "stream", "padded_latents": padded_latents})
             if pending_count:
                 segment = torch.cat(pending_latents, dim=2)
                 start = max(0, 4 * decoded_latent_offset - 3)

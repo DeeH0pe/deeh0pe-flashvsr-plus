@@ -14,6 +14,12 @@ Unofficial ComfyUI nodes for [FlashVSR+](https://github.com/OpenImagingLab/Flash
 
 ## Changelog
 
+### Unreleased
+
+- 🐛 RGBA images work.
+- 🐛 `auto` uses ComfyUI attention without a GPU.
+- 🐛 Clearer hint when int8 weights are missing.
+
 ### 1.0.1
 
 - 💾 About 30% less peak VRAM.
@@ -24,7 +30,7 @@ Unofficial ComfyUI nodes for [FlashVSR+](https://github.com/OpenImagingLab/Flash
 
 ### 1.0.0
 
-- ✨ First release: Loader and Upscale nodes, spatial tiling, optional int8 DiT, ROCm support on Windows.
+- ✨ First release.
 
 ## Requirements
 

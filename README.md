@@ -20,6 +20,7 @@ Unofficial ComfyUI nodes for [FlashVSR+](https://github.com/OpenImagingLab/Flash
 - 🐛 Fix `implementation = auto` without a CUDA or ROCm GPU: it picked the Triton kernel and crashed, now it uses ComfyUI attention.
 - 🐛 Fix the error for missing int8 weights: it now says to run the mode once with `bf16` and gives the path to `convert_int8.py`.
 - 🐛 Fix the example workflow loading wrong values (`seed`, `dit_tiled` and later inputs) when the frontend restores widget values by name.
+- 🐛 Fix decoder tile blending at scales such as 1.5 or 2.5: the blend now covers exactly the tile overlap, and the console shows the overlap that is actually used.
 - 💾 Info: about 50% less peak system RAM, so longer clips fit before RAM runs out.
 - 💾 Info: the upscaled input frames are stored once in bf16 and fetched per 16-frame chunk instead of being held as several full float32 copies; decoding and the final image conversion also run chunk by chunk.
 

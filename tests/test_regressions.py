@@ -110,3 +110,26 @@ def test_example_workflow_named_values():
                     names.append("control_after_generate")
         assert node["widgets_values_named"] == dict(zip(names, node["widgets_values"]))
 
+
+def test_vae_mask_matches_tile_overlap(nodes, monkeypatch):
+    def fake_denoise(dit_patcher, lq, timeline, noise, prompt, cache_text_context, step, device, dtype):
+        return torch.zeros(noise.shape, dtype=dtype)
+
+    overlaps = []
+
+    def record_mask(height, width, overlap):
+        overlaps.append(overlap)
+        return create_feather_mask(height, width, overlap)
+
+    create_feather_mask = nodes.create_feather_mask
+    monkeypatch.setattr(comfy.model_management, "get_torch_device", lambda: torch.device("cpu"))
+    monkeypatch.setattr(comfy.model_management, "load_models_gpu", lambda *args, **kwargs: None)
+    monkeypatch.setattr(nodes, "_denoise", fake_denoise)
+    monkeypatch.setattr(nodes, "create_feather_mask", record_mask)
+    pipe = {"mode": "turbo", "weights": "bf16", "dit": SimpleNamespace(model=None), "decoder": SimpleNamespace(model=LQDecoder()),
+            "prompt": torch.zeros(1, 4096), "dtype": torch.bfloat16}
+    images = torch.rand(5, 64, 64, 3)
+    # scale 1.5: 64 px tiles -> 12 latents, overlap 24 px -> 36 output px -> 4 latents = 32 px
+    out = nodes.FlashVSRPlusUpscale.execute(pipe, images, 1.5, "4", False, 1, False, 128, 24, True, 64, 24).result[0]
+    assert out.shape == (5, 96, 96, 3)
+    assert overlaps[-1] == 32

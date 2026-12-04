@@ -244,18 +244,20 @@ class FlashVSRPlusUpscale(io.ComfyNode):
         lq_frames = 1 + -(-(frames - 1) // compression) * compression * repeat
         lat_h, lat_w = lq.shape[-2] // down, lq.shape[-1] // down
 
+        # overlaps in latent pixels, the tiles and their feather masks use the same value
+        dit_overlap, vae_overlap = round(dit_overlap * scale / down), round(vae_overlap * scale / down)
         # DiT tiles are on the 128 output pixel grid of the sparse attention windows
-        dit_tiles = _latent_tiles(lat_h, lat_w, dit_tile_size * scale / down, dit_overlap * scale / down, INPUT_MULTIPLE // down) if dit_tiled else [(0, 0, lat_w, lat_h)]
+        dit_tiles = _latent_tiles(lat_h, lat_w, dit_tile_size * scale / down, dit_overlap, INPUT_MULTIPLE // down) if dit_tiled else [(0, 0, lat_w, lat_h)]
         tile_h, tile_w = dit_tiles[0][3] - dit_tiles[0][1], dit_tiles[0][2] - dit_tiles[0][0]
         with comfy.model_prefetch.pause_malloc_graph():
             comfy.model_management.load_models_gpu([pipe["dit"]], memory_required=_dit_memory(tile_h * down, tile_w * down))
-        vae_tiles = _latent_tiles(lat_h, lat_w, vae_tile_size * scale / down, vae_overlap * scale / down) if vae_tiled else [(0, 0, lat_w, lat_h)]
+        vae_tiles = _latent_tiles(lat_h, lat_w, vae_tile_size * scale / down, vae_overlap) if vae_tiled else [(0, 0, lat_w, lat_h)]
 
         logging.info(f"FlashVSR+: {pipe['mode']} ({pipe['weights']}), {frames} frames {width}x{height} -> {out_w}x{out_h} (x{scale:g}), "
                      f"temporal_compression {temporal_compression}, seed {seed}, color correction {'on' if color_correction else 'off'}, "
                      f"text K/V cache {'on' if cache_text_context else 'off'}")
-        logging.info(f"FlashVSR+: DiT tiling {_tiling_info(dit_tiled, dit_tiles, down, dit_overlap * scale)}")
-        logging.info(f"FlashVSR+: VAE tiling {_tiling_info(vae_tiled, vae_tiles, down, vae_overlap * scale)}")
+        logging.info(f"FlashVSR+: DiT tiling {_tiling_info(dit_tiled, dit_tiles, down, dit_overlap)}")
+        logging.info(f"FlashVSR+: VAE tiling {_tiling_info(vae_tiled, vae_tiles, down, vae_overlap)}")
 
         chunks = math.ceil(((lq_frames - 1) // TEMPORAL_DOWNSAMPLE + 1) / CHUNK_LATENTS)
         total = chunks * len(dit_tiles)
@@ -281,7 +283,7 @@ class FlashVSRPlusUpscale(io.ComfyNode):
         try:
             latents = torch.zeros(1, LATENT_CHANNELS, noise.shape[2], lat_h, lat_w)
             weight = torch.zeros(lat_h, lat_w)
-            mask = create_feather_mask(tile_h, tile_w, round(dit_overlap * scale / down) if len(dit_tiles) > 1 else 0)
+            mask = create_feather_mask(tile_h, tile_w, dit_overlap if len(dit_tiles) > 1 else 0)
             # model frame t shows padded frame 0 or 1 + (t - 1) // repeat, every padded frame past the clip shows its last frame
             timeline = [min(0 if t == 0 else 1 + (t - 1) // repeat, frames - 1) for t in range(1 + chunks * CHUNK_FRAMES)]
             for x1, y1, x2, y2 in dit_tiles:
@@ -303,7 +305,7 @@ class FlashVSRPlusUpscale(io.ComfyNode):
             else:
                 decoded = torch.zeros(shape)
                 weight = torch.zeros(lq.shape[-2], lq.shape[-1])
-                mask = create_feather_mask(vae_h * down, vae_w * down, round(vae_overlap * scale))
+                mask = create_feather_mask(vae_h * down, vae_w * down, vae_overlap * down)
                 for x1, y1, x2, y2 in vae_tiles:
                     region = (slice(y1 * down, y2 * down), slice(x1 * down, x2 * down))
                     for start, chunk in _decode(decoder, latents[..., y1:y2, x1:x2], lq[..., region[0], region[1]], timeline, device, dtype):
@@ -334,7 +336,8 @@ def _tiling_info(enabled, tiles, down, overlap):
     rows, cols = len({t[1] for t in tiles}), len({t[0] for t in tiles})
     if len(tiles) == 1:
         return "on, clip fits in one tile"
-    return f"on, {len(tiles)} tiles ({cols}x{rows}) of {(x2 - x1) * down}x{(y2 - y1) * down} px, overlap {round(overlap)} px"
+    # the feather mask caps the overlap at half a tile
+    return f"on, {len(tiles)} tiles ({cols}x{rows}) of {(x2 - x1) * down}x{(y2 - y1) * down} px, overlap {min(overlap, (x2 - x1) // 2, (y2 - y1) // 2) * down} px"
 
 
 def _latent_tiles(height, width, tile, overlap, multiple=1):
@@ -342,7 +345,7 @@ def _latent_tiles(height, width, tile, overlap, multiple=1):
     tile = math.ceil(tile / multiple) * multiple
     if tile >= max(height, width):
         return [(0, 0, width, height)]
-    return calculate_tile_coords(height, width, tile, round(overlap))
+    return calculate_tile_coords(height, width, tile, overlap)
 
 
 class FlashVSRPlusExtension(ComfyExtension):

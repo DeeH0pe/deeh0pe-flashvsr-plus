@@ -4,6 +4,14 @@ Unofficial ComfyUI nodes for [FlashVSR+](https://github.com/OpenImagingLab/Flash
 
 > Modified version of [OpenImagingLab/FlashVSR_Plus](https://github.com/OpenImagingLab/FlashVSR_Plus) (Apache-2.0). Not affiliated with or endorsed by the original authors. The model, paper and weights are theirs.
 
+## Highlights
+
+- ComfyUI model management, including DynamicVRAM.
+- Tuned for AMD ROCm on Windows.
+- Triton sparse attention kernel, with ComfyUI attention as fallback.
+- Spatial tiling, set separately for the DiT and the decoder.
+- Optional int8 DiT weights.
+
 ## Changelog
 
 Legend: ✨ new · ⚡ faster · 💾 less VRAM · 🐛 fix · 🗑️ removed

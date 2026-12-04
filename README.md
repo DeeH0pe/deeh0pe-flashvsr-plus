@@ -1,8 +1,8 @@
 # FlashVSR+ for ComfyUI
 
-Unofficial ComfyUI nodes for [FlashVSR+](https://github.com/OpenImagingLab/FlashVSR_Plus), a one-step diffusion model for video super-resolution.
+An independent ComfyUI integration for [FlashVSR+](https://github.com/OpenImagingLab/FlashVSR_Plus) with inference optimizations for AMD ROCm.
 
-> Modified version of [OpenImagingLab/FlashVSR_Plus](https://github.com/OpenImagingLab/FlashVSR_Plus) (Apache-2.0). Not affiliated with or endorsed by the original authors. The model, paper and weights are theirs.
+> This repository is a modified, independently maintained fork of [FlashVSR+](https://github.com/OpenImagingLab/FlashVSR_Plus), originally developed by OpenImagingLab. It retains and adapts portions of the upstream implementation and model architecture for ComfyUI, alongside new integration code and additional inference optimizations, including AMD ROCm optimizations. The upstream source code is licensed under Apache-2.0. This project is not affiliated with, maintained by, or endorsed by OpenImagingLab or the original FlashVSR+ authors. Original code, research, and pretrained assets are credited to their respective authors and remain subject to their applicable licenses and terms.
 
 ## Highlights
 

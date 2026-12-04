@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "deeh0pe-flashvsr-plus"
-version = "1.0.0"
+version = "1.0.1"
 description = "Unofficial ComfyUI nodes for FlashVSR+ video super-resolution (one-step diffusion upscaler, ROCm-tested)"
 readme = "README.md"
 license = {file = "LICENSE"}

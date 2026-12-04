@@ -228,7 +228,7 @@ class FlashVSRPlusUpscale(io.ComfyNode):
         dtype = pipe["dtype"]
         down = SPATIAL_DOWNSAMPLE
 
-        video = images.movedim(-1, 1).float() * 2.0 - 1.0
+        video = images[..., :3].movedim(-1, 1).float() * 2.0 - 1.0
         video = F.interpolate(video, size=(out_h, out_w), mode="bicubic", align_corners=False).clamp(-1.0, 1.0)
         video = F.pad(video, (0, -out_w % INPUT_MULTIPLE, 0, -out_h % INPUT_MULTIPLE), mode="replicate").movedim(0, 1).unsqueeze(0)
         compression = int(temporal_compression)

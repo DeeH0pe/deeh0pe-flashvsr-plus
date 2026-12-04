@@ -48,3 +48,23 @@ def test_int8_missing_message(nodes, tmp_path):
     message = str(error.value)
     assert os.path.join(nodes.PACKAGE_ROOT, "convert_int8.py") in message
     assert "bf16" in message
+
+
+def test_rgba_input(nodes, monkeypatch):
+    def fake_denoise(dit_patcher, lq, noise, prompt, cache_text_context, step, device, dtype):
+        assert lq.shape[1] == 3
+        return torch.zeros(noise.shape, dtype=dtype)
+
+    def fake_decode(decoder, latents, cond, device, dtype):
+        assert cond.shape[1] == 3
+        return torch.zeros(1, 3, latents.shape[2] * 4 - 3, latents.shape[-2] * 8, latents.shape[-1] * 8, dtype=dtype)
+
+    monkeypatch.setattr(comfy.model_management, "get_torch_device", lambda: torch.device("cpu"))
+    monkeypatch.setattr(comfy.model_management, "load_models_gpu", lambda *args, **kwargs: None)
+    monkeypatch.setattr(nodes, "_denoise", fake_denoise)
+    monkeypatch.setattr(nodes, "_decode", fake_decode)
+    pipe = {"mode": "turbo", "weights": "bf16", "dit": SimpleNamespace(model=None), "decoder": SimpleNamespace(model=None),
+            "prompt": torch.zeros(1, 4096), "dtype": torch.bfloat16}
+    images = torch.rand(3, 8, 8, 4)
+    out = nodes.FlashVSRPlusUpscale.execute(pipe, images, 1.0, "4", True, 1).result[0]
+    assert out.shape == (3, 8, 8, 3)

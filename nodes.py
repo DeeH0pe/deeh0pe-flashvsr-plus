@@ -67,7 +67,8 @@ def _load_state_dict(path, int8):
     if not int8:
         return comfy.utils.load_torch_file(path)
     if not os.path.isfile(path):
-        raise FileNotFoundError(f"{path} is missing, create it with: python custom_nodes/FlashVSR_Plus/convert_int8.py {os.path.basename(os.path.dirname(path))}")
+        mode = os.path.basename(os.path.dirname(path))
+        raise FileNotFoundError(f"{path} is missing: load {mode} with bf16 weights once to download dit.safetensors, then run: python {os.path.join(PACKAGE_ROOT, 'convert_int8.py')} {mode}")
     sd, metadata = comfy.utils.load_torch_file(path, return_metadata=True)
     sd, _ = comfy.utils.convert_old_quants(sd, "", metadata)
     if not any(k.endswith(".comfy_quant") for k in sd):

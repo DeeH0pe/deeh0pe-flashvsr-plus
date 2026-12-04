@@ -1,53 +1,55 @@
 # AGENTS.md
 
-FlashVSR+ as ComfyUI custom nodes. The ComfyUI repository's `AGENTS.md` also
-applies; this file adds the rules for this repository.
+ComfyUI custom nodes for FlashVSR+. The ComfyUI repository's `AGENTS.md` also applies.
 
-## Scope
+## Target
 
-- Primary target is Windows with AMD ROCm (HIP, gfx1201). Optimize for that
-  first; NVIDIA and Linux must keep working but are not tuned.
-- Loading, offloading and VRAM policy belong to ComfyUI (`CoreModelPatcher`,
-  `load_models_gpu`, DynamicVRAM). Do not add own offload, pinning,
-  `empty_cache` or OOM-retry code.
-- The Tiny Decoder runs serially. Do not add parallel or batched-tile paths.
-- Speed changes are kept only when measured. Tests stay short: tiles 128/24,
-  no GPU runs while ComfyUI is running.
+- Optimize for Windows + AMD ROCm (HIP, gfx1201) first. NVIDIA and Linux must keep working; do not tune for them.
+- Serial execution only. No parallel decoder, batched DiT tiles or multi-stream paths.
+
+## Layout
+
+- `nodes.py`: Loader and Upscale nodes, tiling, VRAM estimates (`_dit_memory`, `_decoder_memory`).
+- `video.py`: frame expansion/merge, color correction.
+- `models/`: DiT, sparse mask, Triton kernel (`triton_attention.py`), Tiny Decoder.
+- `convert_int8.py`: bf16 → int8 ConvRot DiT conversion.
+
+## Memory and models
+
+- ComfyUI owns loading, offloading and VRAM policy (`CoreModelPatcher`, `load_models_gpu`, DynamicVRAM). No own offload, pinning, `empty_cache`, OOM retry or persistent caches.
+- Per-run state (LQ caches, K/V caches, decoder memory) is created per call and passed explicitly.
+- Recalibrate `_dit_memory` / `_decoder_memory` when a change moves the measured peak.
+- `implementation`: `own` = Triton kernel, `comfy` = ComfyUI attention. Keep both paths working.
+- Do not apply `ck.rms_rope`: QK RMSNorm here spans the full 1536 dim, not per head.
+
+## Performance work
+
+- Keep a change only if measured faster or leaner; record dead ends in the commit body.
+- Compare outputs against the previous version (bit-identical, or report max abs / PSNR).
+- Tests stay short: turbo bf16, tiles 128/24, `set_per_process_memory_fraction(0.65)`.
+- Never run GPU tests while ComfyUI is running.
+- Expect a slower first run after kernel changes (Triton compile); time the second run.
 
 ## Nodes and example workflow
 
-- Any change to node inputs, outputs, defaults or names must update
-  `example_workflow/flashvsr_plus_example_workflow.json` in the same commit.
-- Keep node changes backward compatible; new inputs get defaults.
+- Any change to node inputs, outputs, defaults or names updates `example_workflow/flashvsr_plus_example_workflow.json` in the same commit.
+- New inputs get defaults; keep existing workflows loading.
 
-## Commit conventions
+## Commits
 
-Commit messages are in **English**. Subject: one short line (release
-commits follow the pattern used in the history).
-Create one commit per logically distinct change, grouping all files
-required for the same fix into a single commit and separating
-unrelated changes into separate commits.
+- English. Subject: one short line; release commits follow the history pattern.
+- One commit per logically distinct change; all files of one fix in one commit.
+- Body sections, in order:
+  - `## Problem`: one terse bullet per finding; docs/metadata drift counts.
+  - `## Fix`: one bullet per change, mirroring the Problem order.
+  - `## Summary`: files changed, new tests + pass count, API/behavior impact ("none" if none).
+- Docs/metadata-only commits need no body sections.
 
-The body uses three sections, in this order:
+## Changelog (`README.md`)
 
-- **`## Problem`**: what was wrong before (one terse bullet per finding;
-  docs/metadata drift counts as a problem).
-- **`## Fix`**: what changed (one bullet per change; mirror the Problem
-  order where the items correspond).
-- **`## Summary`**: files changed, new tests + pass count, and the
-  API/behavior impact ("none" if none).
-
-Docs/metadata-only commits do not need the body sections.
-
-## Changelog
-
-- The changelog in `README.md` lists only selected, user-relevant changes,
-  not the unfiltered commit history.
-- One user-facing line per change, legend emoji first; no internals.
-- Changes to the `.md` documentation files themselves never get a
-  changelog entry.
-- Remove stale instructions and deprecated sections when behavior changes.
-  Do not keep duplicate explanations or empty changelog categories.
+- Only selected, user-relevant changes; one line each, legend emoji first; no internals.
+- No entries for changes to `.md` files.
+- Remove stale instructions and deprecated sections when behavior changes. No duplicate explanations, no empty categories.
 
 ## Size limits
 

@@ -16,22 +16,22 @@ Unofficial ComfyUI nodes for [FlashVSR+](https://github.com/OpenImagingLab/Flash
 
 ### Unreleased
 
-- 💾 Info: about 50% less peak RAM.
-- 🐛 Fix RGBA images.
-- 🐛 Fix `auto` picking Triton without a GPU.
-- 🐛 Fix the hint for missing int8 weights.
+- 💾 Info: about 50% less peak system RAM, so longer clips fit before RAM runs out.
+- 🐛 Fix RGBA input such as PNG sequences with transparency: it failed with a channel error, now the alpha channel is ignored.
+- 🐛 Fix `implementation = auto` without a CUDA or ROCm GPU: it picked the Triton kernel and crashed, now it uses ComfyUI attention.
+- 🐛 Fix the error for missing int8 weights: it now says to run the mode once with `bf16` and gives the path to `convert_int8.py`.
 
 ### 1.0.1
 
-- 💾 Info: about 30% less peak VRAM.
-- ⚡ Info: about 18% faster.
-- ✨ Support ComfyUI model management, including DynamicVRAM.
-- ✨ Add loader input `implementation`.
-- 🗑️ Remove the `einops` requirement.
+- 💾 Info: about 30% less peak VRAM, so larger tiles or resolutions fit on the same GPU.
+- ⚡ Info: about 18% faster per run.
+- ✨ Support ComfyUI model management: FlashVSR+ is loaded, offloaded and freed like any other ComfyUI model, DynamicVRAM included, so it shares VRAM with the rest of the workflow.
+- ✨ Add loader input `implementation` to choose the attention backend: `own` is the fast Triton kernel, `comfy` uses ComfyUI attention (several times slower, no Triton needed), `auto` picks `own` when possible.
+- 🗑️ Remove the `einops` requirement: one package less to install.
 
 ### 1.0.0
 
-- ✨ Add Loader and Upscale nodes.
+- ✨ Add FlashVSR+ Loader and Upscale nodes: one-step video upscaling with spatial tiling, optional int8 DiT weights and ROCm support on Windows.
 
 ## Requirements
 

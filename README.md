@@ -71,7 +71,7 @@ Then select `weights = int8`.
 |---|---|
 | `mode` | `turbo` or `base`. |
 | `weights` | `bf16` or `int8`. |
-| `implementation` | `own`: Triton kernel. `comfy`: ComfyUI attention, slower. `auto`: `own` when Triton is available. |
+| `implementation` | `own`: Triton kernel. `comfy`: ComfyUI attention, slower. `auto`: `own` when Triton and a CUDA or ROCm GPU are available. |
 
 ### FlashVSR+ Upscale
 

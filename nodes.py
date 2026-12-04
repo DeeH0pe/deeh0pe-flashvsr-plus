@@ -96,7 +96,7 @@ class FlashVSRPlusLoader(io.ComfyNode):
                 io.Combo.Input("mode", options=list(MODES), default="turbo"),
                 io.Combo.Input("weights", options=["bf16", "int8"], default="bf16", tooltip="int8 uses models/FlashVSR_Plus/<mode>/dit_int8.safetensors (create it with convert_int8.py), about 1.4 GB less VRAM."),
                 io.Combo.Input("implementation", options=list(IMPLEMENTATIONS), default="auto", optional=True,
-                               tooltip="own: Triton sparse attention kernel. comfy: ComfyUI attention, several times slower. auto: own if Triton is available."),
+                               tooltip="own: Triton sparse attention kernel. comfy: ComfyUI attention, several times slower. auto: own if Triton and a CUDA or ROCm GPU are available."),
             ],
             outputs=[FlashVSRPipe.Output(display_name="pipe")],
         )
@@ -105,10 +105,11 @@ class FlashVSRPlusLoader(io.ComfyNode):
     def execute(cls, mode, weights="bf16", implementation="auto") -> io.NodeOutput:
         if mode not in MODES or weights not in ("bf16", "int8") or implementation not in IMPLEMENTATIONS:
             raise ValueError(f"Unknown FlashVSR+ mode {mode!r}, weights {weights!r} or implementation {implementation!r}")
-        if implementation == "own" and stream_block_sparse_attention is None:
-            raise RuntimeError("FlashVSR+ implementation 'own' needs Triton, which could not be imported")
-        use_triton = implementation != "comfy" and stream_block_sparse_attention is not None
         load_device = comfy.model_management.get_torch_device()
+        gpu = comfy.model_management.is_device_cuda(load_device)
+        if implementation == "own" and (stream_block_sparse_attention is None or not gpu):
+            raise RuntimeError("FlashVSR+ implementation 'own' needs Triton and a CUDA or ROCm GPU")
+        use_triton = implementation != "comfy" and stream_block_sparse_attention is not None and gpu
         offload_device = comfy.model_management.unet_offload_device()
         dtype = torch.bfloat16
         int8 = weights == "int8"

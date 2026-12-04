@@ -14,7 +14,7 @@ An independent ComfyUI integration for [FlashVSR+](https://github.com/OpenImagin
 
 ## Changelog
 
-### Unreleased
+### 1.0.2
 
 - 🐛 Fix RGBA input such as PNG sequences with transparency: it failed with a channel error, now the alpha channel is ignored.
 - 🐛 Fix `implementation = auto` without a CUDA or ROCm GPU: it picked the Triton kernel and crashed, now it uses ComfyUI attention.

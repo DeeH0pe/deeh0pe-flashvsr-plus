@@ -14,8 +14,6 @@ Unofficial ComfyUI nodes for [FlashVSR+](https://github.com/OpenImagingLab/Flash
 
 ## Changelog
 
-Legend: ✨ new · ⚡ faster · 💾 less VRAM · 🐛 fix · 🗑️ removed
-
 ### 1.0.1
 
 - 💾 About 30% less peak VRAM.

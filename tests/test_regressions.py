@@ -1,3 +1,4 @@
+import json
 import os
 from types import SimpleNamespace
 
@@ -93,3 +94,19 @@ def test_output_frames_follow_input(nodes, monkeypatch, compression, vae_tiled):
     out = nodes.FlashVSRPlusUpscale.execute(pipe, images, 1.0, compression, False, 1, False, 128, 24, vae_tiled, 32, 8).result[0]
     assert out.shape == images.shape
     torch.testing.assert_close(out, images, atol=1e-2, rtol=0)
+
+
+def test_example_workflow_named_values():
+    with open(os.path.join(os.path.dirname(os.path.dirname(__file__)), "example_workflow", "flashvsr_plus_example_workflow.json"), encoding="utf-8") as f:
+        workflow = json.load(f)
+    for node in workflow["nodes"]:
+        if not node["type"].startswith("FlashVSRPlus"):
+            continue
+        names = []
+        for slot in node["inputs"]:
+            if "widget" in slot:
+                names.append(slot["name"])
+                if slot["name"] == "seed":
+                    names.append("control_after_generate")
+        assert node["widgets_values_named"] == dict(zip(names, node["widgets_values"]))
+

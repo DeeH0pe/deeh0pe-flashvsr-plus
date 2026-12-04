@@ -47,7 +47,7 @@ ComfyUI custom nodes for FlashVSR+. The ComfyUI repository's `AGENTS.md` also ap
 
 ## Changelog (`README.md`)
 
-- Only selected, user-relevant changes; one line each, emoji first (✨ new, ⚡ faster, 💾 less VRAM, 🐛 fix, 🗑️ removed), then a verb: `Fix`, `Add`, `Support`, `Remove` or `Update`; speed, VRAM and RAM entries start with `Info:`; no legend in the README; no internals. Each entry says what changes for the user: what broke and how it behaves now, what a new input does, what a gain makes possible.
+- Only selected, user-relevant changes; one line each, emoji first (✨ new, ⚡ faster, 💾 less VRAM, 🐛 fix, 🗑️ removed), then a verb: `Fix`, `Add`, `Support`, `Remove` or `Update`; speed, VRAM and RAM entries start with `Info:` and come last in their version; no legend in the README; no internals. Each entry says what changes for the user: what broke and how it behaves now, what a new input does, what a gain makes possible.
 - Speed and VRAM changes as a rounded percentage only, no measured values or test setup.
 - No entries for changes to `.md` files.
 - Remove stale instructions and deprecated sections when behavior changes. No duplicate explanations, no empty categories.

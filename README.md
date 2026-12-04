@@ -16,18 +16,18 @@ Unofficial ComfyUI nodes for [FlashVSR+](https://github.com/OpenImagingLab/Flash
 
 ### Unreleased
 
-- 💾 Info: about 50% less peak system RAM, so longer clips fit before RAM runs out.
 - 🐛 Fix RGBA input such as PNG sequences with transparency: it failed with a channel error, now the alpha channel is ignored.
 - 🐛 Fix `implementation = auto` without a CUDA or ROCm GPU: it picked the Triton kernel and crashed, now it uses ComfyUI attention.
 - 🐛 Fix the error for missing int8 weights: it now says to run the mode once with `bf16` and gives the path to `convert_int8.py`.
+- 💾 Info: about 50% less peak system RAM, so longer clips fit before RAM runs out.
 
 ### 1.0.1
 
-- 💾 Info: about 30% less peak VRAM, so larger tiles or resolutions fit on the same GPU.
-- ⚡ Info: about 18% faster per run.
 - ✨ Support ComfyUI model management: FlashVSR+ is loaded, offloaded and freed like any other ComfyUI model, DynamicVRAM included, so it shares VRAM with the rest of the workflow.
 - ✨ Add loader input `implementation` to choose the attention backend: `own` is the fast Triton kernel, `comfy` uses ComfyUI attention (several times slower, no Triton needed), `auto` picks `own` when possible.
 - 🗑️ Remove the `einops` requirement: one package less to install.
+- 💾 Info: about 30% less peak VRAM, so larger tiles or resolutions fit on the same GPU.
+- ⚡ Info: about 18% faster per run.
 
 ### 1.0.0
 

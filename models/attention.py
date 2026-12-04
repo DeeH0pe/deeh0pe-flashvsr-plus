@@ -7,7 +7,7 @@ from comfy.ldm.modules.attention import AttentionTensorContainer, ComfyAttention
 from .sparse import WINDOW, partition_heads, reverse_heads, stream_block_mask
 
 try:
-    from ..operators.flashvsr_attn.flashvsr_attn import stream_block_sparse_attention
+    from .triton_attention import stream_block_sparse_attention
 except ImportError:  # needs Triton
     stream_block_sparse_attention = None
 
@@ -72,7 +72,7 @@ class StreamSelfAttention(nn.Module):
         grid_shape = tuple(size // window for size, window in zip(token_shape, WINDOW))
         block_mask = stream_block_mask(q_windows, k_windows, grid_shape, topk, self.local_range)
         if self.use_triton:
-            out = stream_block_sparse_attention(q_windows, k_windows, v_windows, block_mask, ensure_nonempty=False, block_m=128)
+            out = stream_block_sparse_attention(q_windows, k_windows, v_windows, block_mask)
         else:
             out = self._comfy_block_sparse(q_windows, k_windows, v_windows, block_mask)
         next_cache = None

@@ -14,12 +14,10 @@ import folder_paths
 from comfy_api.latest import ComfyExtension, io
 from huggingface_hub import hf_hub_download
 
-from .inference.postprocessing.color_correction import WaveletColorCorrector
-from .inference.preprocessing.padding import repeat_last_frame, valid_frame_count
-from .inference.preprocessing.temporal import expand_for_temporal_compression, merge_temporal_output
 from .models.attention import stream_block_sparse_attention
 from .models.decoder import TinyDecoder
 from .models.dit import FlashVSRDiT
+from .video import expand_frames, merge_frames, repeat_last_frame, wavelet_color_correction
 
 MODELS_ROOT = os.path.join(folder_paths.models_dir, "FlashVSR_Plus")
 HF_REPO = "ruchangyao/FlashVSR_plus"
@@ -231,8 +229,10 @@ class FlashVSRPlusUpscale(io.ComfyNode):
         video = images.movedim(-1, 1).float() * 2.0 - 1.0
         video = F.interpolate(video, size=(out_h, out_w), mode="bicubic", align_corners=False).clamp(-1.0, 1.0)
         video = F.pad(video, (0, -out_w % INPUT_MULTIPLE, 0, -out_h % INPUT_MULTIPLE), mode="replicate").movedim(0, 1).unsqueeze(0)
-        expansion = expand_for_temporal_compression(video, int(temporal_compression), model_compression=TEMPORAL_DOWNSAMPLE)
-        lq = expansion.video[:, :, :valid_frame_count(expansion.video.shape[2], TEMPORAL_DOWNSAMPLE)]
+        compression = int(temporal_compression)
+        repeat = TEMPORAL_DOWNSAMPLE // compression
+        # the timeline is padded to compression * n + 1 frames, then every later frame is repeated onto the model's 4x grid
+        lq = expand_frames(repeat_last_frame(video, -(-(frames - 1) // compression) * compression + 1), repeat)
         lat_h, lat_w = lq.shape[-2] // down, lq.shape[-1] // down
 
         # DiT tiles are on the 128 output pixel grid of the sparse attention windows
@@ -301,11 +301,10 @@ class FlashVSRPlusUpscale(io.ComfyNode):
         finally:
             torch.backends.cudnn.enabled = cudnn_enabled
 
-        decoded = merge_temporal_output(decoded[:, :, :lq.shape[2]], expansion, mode="gaussian", gaussian_sigma=1.0)
-        decoded = decoded[:, :, :expansion.source_frames]
+        decoded = merge_frames(decoded[:, :, :lq.shape[2]], repeat)[:, :, :frames]
         if color_correction:
-            decoded = WaveletColorCorrector(levels=5, chunk_size=16)(decoded, video[:, :, :decoded.shape[2]])
-        out = decoded[0, :, :frames, :out_h, :out_w].movedim(0, -1).float().add(1.0).mul(0.5).clamp(0.0, 1.0)
+            decoded = wavelet_color_correction(decoded, video)
+        out = decoded[0, :, :, :out_h, :out_w].movedim(0, -1).float().add(1.0).mul(0.5).clamp(0.0, 1.0)
         return io.NodeOutput(out.to(comfy.model_management.intermediate_device()))
 
 

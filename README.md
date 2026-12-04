@@ -17,6 +17,7 @@ Unofficial ComfyUI nodes for [FlashVSR+](https://github.com/OpenImagingLab/Flash
 - New loader input `implementation`.
 - Peak dedicated VRAM on the RX 9070 XT test clip (tiles 128/24) went from 9.4 GB to 6.5 GB, one run from 19.9 s to 16.8 s.
 - `einops` is no longer a dependency. The upstream inference package (CLI, pipeline, Wan VAE) was removed.
+- The Triton sparse attention kernel is `models/triton_attention.py`. The standalone `flashvsr_attn` package, `inference/` and the unused upstream files were removed.
 
 ### 1.0.0 (2026-12-03)
 

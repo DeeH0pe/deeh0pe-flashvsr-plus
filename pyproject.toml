@@ -22,4 +22,4 @@ PublisherId = "deeh0pe"
 DisplayName = "FlashVSR+ (unofficial port)"
 
 [tool.setuptools.packages.find]
-include = ["inference*", "models*"]
+include = ["models*"]

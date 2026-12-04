@@ -35,7 +35,7 @@ def _candidate_mask(query_blocks, key_blocks, rows, cols, local_range, device):
             & (k_col[None] >= col_start[:, None]) & (k_col[None] <= col_start[:, None] + local_range - 1))
 
 
-def stream_block_mask(q_windows, k_windows, grid_shape, topk, local_range, temporal_block_size=2):
+def stream_block_mask(q_windows, k_windows, grid_shape, topk, local_range):
     """FlashVSR 1.1 stream draft mask: per temporal group, the top-k pooled q/k block scores inside the local range."""
     batch, heads, query_blocks, _, head_dim = q_windows.shape
     key_blocks = k_windows.shape[2]
@@ -44,7 +44,8 @@ def stream_block_mask(q_windows, k_windows, grid_shape, topk, local_range, tempo
     scores = torch.einsum("bhqd,bhkd->bhqk", q_windows.mean(dim=3, dtype=torch.float32), k_windows.mean(dim=3, dtype=torch.float32))
     scores.div_(math.sqrt(head_dim)).masked_fill_(~candidates, -torch.inf)
     scores.sub_(torch.logsumexp(scores, dim=-1, keepdim=True)).exp_().masked_fill_(~candidates, -torch.inf)
-    groups = temporal // temporal_block_size
+    # top-k is taken over groups of 2 temporal window rows
+    groups = temporal // 2
     grouped = scores.reshape(batch, heads, groups, -1)
     # strict threshold on the (k+1)-th value, like the original: ties can select fewer than k blocks
     count = min(grouped.shape[-1] - 1, max(topk, 0))

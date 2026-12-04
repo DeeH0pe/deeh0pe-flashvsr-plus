@@ -17,7 +17,7 @@ from huggingface_hub import hf_hub_download
 from .models.attention import stream_block_sparse_attention
 from .models.decoder import TinyDecoder
 from .models.dit import FlashVSRDiT
-from .video import expand_frames, merge_frames, repeat_last_frame, wavelet_color_correction
+from .video import merge_frames, wavelet_color_correction
 
 MODELS_ROOT = os.path.join(folder_paths.models_dir, "FlashVSR_Plus")
 HF_REPO = "ruchangyao/FlashVSR_plus"
@@ -32,6 +32,7 @@ TEMPORAL_DOWNSAMPLE = 4
 LATENT_CHANNELS = 16
 # latent frames per stream chunk
 CHUNK_LATENTS = 4
+CHUNK_FRAMES = CHUNK_LATENTS * TEMPORAL_DOWNSAMPLE
 
 FlashVSRPipe = io.Custom("FLASHVSR_PLUS_PIPE")
 
@@ -142,12 +143,19 @@ class FlashVSRPlusLoader(io.ComfyNode):
         return io.NodeOutput({"mode": mode, "weights": weights, "dit": dit_patcher, "decoder": decoder_patcher, "prompt": prompt, "dtype": dtype})
 
 
-def _denoise(dit_patcher, lq, noise, prompt, cache_text_context, step, device, dtype):
-    """One-step stream denoise of one LQ tile, returns the latents on the CPU."""
+def _upscale(images, out_h, out_w, pad_h, pad_w):
+    """IMAGE frames -> [1,3,F,H,W] float32 in [-1, 1], bicubic upscaled and replicate padded."""
+    video = images[..., :3].movedim(-1, 1).float() * 2.0 - 1.0
+    video = F.interpolate(video, size=(out_h, out_w), mode="bicubic", align_corners=False).clamp_(-1.0, 1.0)
+    return F.pad(video, (0, pad_w, 0, pad_h), mode="replicate").movedim(0, 1).unsqueeze(0)
+
+
+def _denoise(dit_patcher, lq, timeline, noise, prompt, cache_text_context, step, device, dtype):
+    """One-step stream denoise of one LQ tile, returns the latents on the CPU.
+    timeline maps every model frame to its frame in lq."""
     dit = dit_patcher.model
     batch = lq.shape[0]
     chunks = noise.shape[2] // CHUNK_LATENTS
-    video = repeat_last_frame(lq, 1 + chunks * CHUNK_LATENTS * TEMPORAL_DOWNSAMPLE)
     # top-k draft blocks per (2,8,8) window grid, as in FlashVSR 1.1
     windows = (lq.shape[-2] // INPUT_MULTIPLE) * (lq.shape[-1] // INPUT_MULTIPLE)
     topk = int(windows * windows * 2.5) - 1
@@ -155,12 +163,11 @@ def _denoise(dit_patcher, lq, noise, prompt, cache_text_context, step, device, d
     context = prompt.to(device, dtype).expand(batch, -1, -1)
     context_kv = dit.context_kv(context) if cache_text_context else None
     lq_state = [None, None]
-    dit.LQ_proj_in.stream_forward(video[:, :, :1].to(device, dtype), lq_state)
+    dit.LQ_proj_in.stream_forward(lq[:, :, timeline[:1]].to(device, dtype), lq_state)
     caches = [None] * len(dit.blocks)
-    frames = CHUNK_LATENTS * TEMPORAL_DOWNSAMPLE
     out = []
     for i in range(chunks):
-        conditions = dit.LQ_proj_in.stream_forward(video[:, :, 1 + i * frames:1 + (i + 1) * frames].to(device, dtype), lq_state)
+        conditions = dit.LQ_proj_in.stream_forward(lq[:, :, timeline[1 + i * CHUNK_FRAMES:1 + (i + 1) * CHUNK_FRAMES]].to(device, dtype), lq_state)
         x = noise[:, :, i * CHUNK_LATENTS:(i + 1) * CHUNK_LATENTS].to(device, dtype)
         prediction = dit.forward_stream(x, timestep, context_kv if cache_text_context else dit.context_kv(context), conditions, i, caches, topk,
                                         write_cache=i < chunks - 1, prefetch=dit_patcher.is_dynamic())
@@ -169,19 +176,17 @@ def _denoise(dit_patcher, lq, noise, prompt, cache_text_context, step, device, d
     return torch.cat(out, dim=2)
 
 
-def _decode(decoder, latents, cond, device, dtype):
-    """Decode in 4-latent chunks that share the decoder's temporal memory, returns [-1, 1] frames on the CPU."""
+def _decode(decoder, latents, lq, timeline, device, dtype):
+    """Decode in 4-latent chunks that share the decoder's temporal memory, yields the first frame index and the [-1, 1] frames of each chunk on the CPU."""
     mem = [None] * len(decoder.decoder)
-    outputs = []
     for start in range(0, latents.shape[2], CHUNK_LATENTS):
         stop = min(start + CHUNK_LATENTS, latents.shape[2])
         # the first latent covers 1 LQ frame, every later one 4
         frame_start = 0 if start == 0 else start * TEMPORAL_DOWNSAMPLE - 3
         frame_stop = stop * TEMPORAL_DOWNSAMPLE - 3
         comfy.model_management.throw_exception_if_processing_interrupted()
-        out = decoder(latents[:, :, start:stop].to(device, dtype), cond[:, :, frame_start:frame_stop].to(device, dtype), mem)
-        outputs.append(out.mul_(2).sub_(1).cpu())
-    return torch.cat(outputs, dim=2)
+        out = decoder(latents[:, :, start:stop].to(device, dtype), lq[:, :, timeline[frame_start:frame_stop]].to(device, dtype), mem)
+        yield frame_start, out.mul_(2).sub_(1).cpu()
 
 
 def _dit_memory(height, width):
@@ -228,13 +233,15 @@ class FlashVSRPlusUpscale(io.ComfyNode):
         dtype = pipe["dtype"]
         down = SPATIAL_DOWNSAMPLE
 
-        video = images[..., :3].movedim(-1, 1).float() * 2.0 - 1.0
-        video = F.interpolate(video, size=(out_h, out_w), mode="bicubic", align_corners=False).clamp(-1.0, 1.0)
-        video = F.pad(video, (0, -out_w % INPUT_MULTIPLE, 0, -out_h % INPUT_MULTIPLE), mode="replicate").movedim(0, 1).unsqueeze(0)
+        pad_h, pad_w = -out_h % INPUT_MULTIPLE, -out_w % INPUT_MULTIPLE
+        # the LQ frames are kept once in the model dtype, chunks are gathered through timeline
+        lq = torch.empty(1, 3, frames, out_h + pad_h, out_w + pad_w, dtype=dtype)
+        for start in range(0, frames, CHUNK_FRAMES):
+            lq[:, :, start:start + CHUNK_FRAMES] = _upscale(images[start:start + CHUNK_FRAMES], out_h, out_w, pad_h, pad_w)
         compression = int(temporal_compression)
         repeat = TEMPORAL_DOWNSAMPLE // compression
         # the timeline is padded to compression * n + 1 frames, then every later frame is repeated onto the model's 4x grid
-        lq = expand_frames(repeat_last_frame(video, -(-(frames - 1) // compression) * compression + 1), repeat)
+        lq_frames = 1 + -(-(frames - 1) // compression) * compression * repeat
         lat_h, lat_w = lq.shape[-2] // down, lq.shape[-1] // down
 
         # DiT tiles are on the 128 output pixel grid of the sparse attention windows
@@ -250,7 +257,7 @@ class FlashVSRPlusUpscale(io.ComfyNode):
         logging.info(f"FlashVSR+: DiT tiling {_tiling_info(dit_tiled, dit_tiles, down, dit_overlap * scale)}")
         logging.info(f"FlashVSR+: VAE tiling {_tiling_info(vae_tiled, vae_tiles, down, vae_overlap * scale)}")
 
-        chunks = math.ceil(((lq.shape[2] - 1) // TEMPORAL_DOWNSAMPLE + 1) / CHUNK_LATENTS)
+        chunks = math.ceil(((lq_frames - 1) // TEMPORAL_DOWNSAMPLE + 1) / CHUNK_LATENTS)
         total = chunks * len(dit_tiles)
         pbar = comfy.utils.ProgressBar(total)
         done = 0
@@ -275,39 +282,49 @@ class FlashVSRPlusUpscale(io.ComfyNode):
             latents = torch.zeros(1, LATENT_CHANNELS, noise.shape[2], lat_h, lat_w)
             weight = torch.zeros(lat_h, lat_w)
             mask = create_feather_mask(tile_h, tile_w, round(dit_overlap * scale / down) if len(dit_tiles) > 1 else 0)
+            # model frame t shows padded frame 0 or 1 + (t - 1) // repeat, every padded frame past the clip shows its last frame
+            timeline = [min(0 if t == 0 else 1 + (t - 1) // repeat, frames - 1) for t in range(1 + chunks * CHUNK_FRAMES)]
             for x1, y1, x2, y2 in dit_tiles:
-                tile = _denoise(pipe["dit"], lq[..., y1 * down:y2 * down, x1 * down:x2 * down], noise[..., y1:y2, x1:x2], pipe["prompt"], cache_text_context, step, device, dtype)
+                tile = _denoise(pipe["dit"], lq[..., y1 * down:y2 * down, x1 * down:x2 * down], timeline, noise[..., y1:y2, x1:x2], pipe["prompt"], cache_text_context, step, device, dtype)
                 latents[..., y1:y2, x1:x2] += tile.float() * mask
                 weight[y1:y2, x1:x2] += mask
             latents = (latents / weight).to(dtype)
             del noise
 
-            cond = repeat_last_frame(lq, latents.shape[2] * TEMPORAL_DOWNSAMPLE - 3)
             vae_h, vae_w = vae_tiles[0][3] - vae_tiles[0][1], vae_tiles[0][2] - vae_tiles[0][0]
             with comfy.model_prefetch.pause_malloc_graph():
                 comfy.model_management.load_models_gpu([pipe["decoder"]], memory_required=_decoder_memory(vae_h * down, vae_w * down))
             decoder = pipe["decoder"].model
+            shape = (1, 3, latents.shape[2] * TEMPORAL_DOWNSAMPLE - 3, lq.shape[-2], lq.shape[-1])
             if len(vae_tiles) == 1:
-                decoded = _decode(decoder, latents, cond, device, dtype)
+                decoded = torch.empty(shape, dtype=dtype)
+                for start, chunk in _decode(decoder, latents, lq, timeline, device, dtype):
+                    decoded[:, :, start:start + chunk.shape[2]] = chunk
             else:
-                decoded = None
+                decoded = torch.zeros(shape)
                 weight = torch.zeros(lq.shape[-2], lq.shape[-1])
+                mask = create_feather_mask(vae_h * down, vae_w * down, round(vae_overlap * scale))
                 for x1, y1, x2, y2 in vae_tiles:
-                    tile = _decode(decoder, latents[..., y1:y2, x1:x2], cond[..., y1 * down:y2 * down, x1 * down:x2 * down], device, dtype)
-                    if decoded is None:
-                        decoded = torch.zeros(*tile.shape[:3], lq.shape[-2], lq.shape[-1])
-                    mask = create_feather_mask(tile.shape[-2], tile.shape[-1], round(vae_overlap * scale))
-                    decoded[..., y1 * down:y2 * down, x1 * down:x2 * down] += tile.float() * mask
-                    weight[y1 * down:y2 * down, x1 * down:x2 * down] += mask
+                    region = (slice(y1 * down, y2 * down), slice(x1 * down, x2 * down))
+                    for start, chunk in _decode(decoder, latents[..., y1:y2, x1:x2], lq[..., region[0], region[1]], timeline, device, dtype):
+                        decoded[:, :, start:start + chunk.shape[2], region[0], region[1]] += chunk.float() * mask
+                    weight[region] += mask
                 decoded /= weight
         finally:
             torch.backends.cudnn.enabled = cudnn_enabled
 
-        decoded = merge_frames(decoded[:, :, :lq.shape[2]], repeat)[:, :, :frames]
-        if color_correction:
-            decoded = wavelet_color_correction(decoded, video)
-        out = decoded[0, :, :, :out_h, :out_w].movedim(0, -1).float().add(1.0).mul(0.5).clamp(0.0, 1.0)
-        return io.NodeOutput(out.to(comfy.model_management.intermediate_device()))
+        out = torch.empty(frames, out_h, out_w, 3, device=comfy.model_management.intermediate_device())
+        for start in range(0, frames, CHUNK_FRAMES):
+            stop = min(start + CHUNK_FRAMES, frames)
+            # output frame f > 0 merges the repeated model frames 1 + (f - 1) * repeat ... f * repeat
+            first = max(start, 1)
+            chunk = merge_frames(decoded[:, :, 1 + (first - 1) * repeat:1 + (stop - 1) * repeat], repeat)
+            if start == 0:
+                chunk = torch.cat([decoded[:, :, :1], chunk], dim=2)
+            if color_correction:
+                chunk = wavelet_color_correction(chunk, _upscale(images[start:stop], out_h, out_w, pad_h, pad_w))
+            out[start:stop] = chunk[0, :, :, :out_h, :out_w].movedim(0, -1)
+        return io.NodeOutput(out.add_(1.0).mul_(0.5).clamp_(0.0, 1.0))
 
 
 def _tiling_info(enabled, tiles, down, overlap):

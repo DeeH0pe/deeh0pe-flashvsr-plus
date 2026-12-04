@@ -51,13 +51,13 @@ def test_int8_missing_message(nodes, tmp_path):
 
 
 def test_rgba_input(nodes, monkeypatch):
-    def fake_denoise(dit_patcher, lq, noise, prompt, cache_text_context, step, device, dtype):
+    def fake_denoise(dit_patcher, lq, timeline, noise, prompt, cache_text_context, step, device, dtype):
         assert lq.shape[1] == 3
         return torch.zeros(noise.shape, dtype=dtype)
 
-    def fake_decode(decoder, latents, cond, device, dtype):
-        assert cond.shape[1] == 3
-        return torch.zeros(1, 3, latents.shape[2] * 4 - 3, latents.shape[-2] * 8, latents.shape[-1] * 8, dtype=dtype)
+    def fake_decode(decoder, latents, lq, timeline, device, dtype):
+        assert lq.shape[1] == 3
+        yield 0, torch.zeros(1, 3, latents.shape[2] * 4 - 3, latents.shape[-2] * 8, latents.shape[-1] * 8, dtype=dtype)
 
     monkeypatch.setattr(comfy.model_management, "get_torch_device", lambda: torch.device("cpu"))
     monkeypatch.setattr(comfy.model_management, "load_models_gpu", lambda *args, **kwargs: None)
@@ -68,3 +68,28 @@ def test_rgba_input(nodes, monkeypatch):
     images = torch.rand(3, 8, 8, 4)
     out = nodes.FlashVSRPlusUpscale.execute(pipe, images, 1.0, "4", True, 1).result[0]
     assert out.shape == (3, 8, 8, 3)
+
+
+class LQDecoder:
+    """Returns its LQ frames in [0, 1], so every decoded frame shows the input frame it was conditioned on."""
+    decoder = [None]
+
+    def __call__(self, latents, cond, mem):
+        return (cond.float() + 1) / 2
+
+
+@pytest.mark.parametrize("vae_tiled", [False, True])
+@pytest.mark.parametrize("compression", ["1", "2", "4"])
+def test_output_frames_follow_input(nodes, monkeypatch, compression, vae_tiled):
+    def fake_denoise(dit_patcher, lq, timeline, noise, prompt, cache_text_context, step, device, dtype):
+        return torch.zeros(noise.shape, dtype=dtype)
+
+    monkeypatch.setattr(comfy.model_management, "get_torch_device", lambda: torch.device("cpu"))
+    monkeypatch.setattr(comfy.model_management, "load_models_gpu", lambda *args, **kwargs: None)
+    monkeypatch.setattr(nodes, "_denoise", fake_denoise)
+    pipe = {"mode": "turbo", "weights": "bf16", "dit": SimpleNamespace(model=None), "decoder": SimpleNamespace(model=LQDecoder()),
+            "prompt": torch.zeros(1, 4096), "dtype": torch.bfloat16}
+    images = torch.rand(23, 8, 8, 3)
+    out = nodes.FlashVSRPlusUpscale.execute(pipe, images, 1.0, compression, False, 1, False, 128, 24, vae_tiled, 32, 8).result[0]
+    assert out.shape == images.shape
+    torch.testing.assert_close(out, images, atol=1e-2, rtol=0)

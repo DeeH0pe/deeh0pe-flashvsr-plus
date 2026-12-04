@@ -16,6 +16,7 @@ Unofficial ComfyUI nodes for [FlashVSR+](https://github.com/OpenImagingLab/Flash
 
 ### Unreleased
 
+- 💾 About 50% less peak RAM.
 - 🐛 RGBA images work.
 - 🐛 `auto` uses ComfyUI attention without a GPU.
 - 🐛 Clearer hint when int8 weights are missing.

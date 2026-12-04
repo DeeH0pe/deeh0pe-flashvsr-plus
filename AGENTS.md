@@ -55,5 +55,5 @@ ComfyUI custom nodes for FlashVSR+. The ComfyUI repository's `AGENTS.md` also ap
 ## Size limits
 
 - This file: 335–535 words, under 150 lines. Replace, never append.
-- `README.md`: at most 1000 words; no dev docs, history or personal paths.
-- Verify with `wc -w -l AGENTS.md README.md`.
+- `README.md`: at most 1000 words, the `## Changelog` section not counted; no dev docs, history or personal paths.
+- Verify with `wc -w -l AGENTS.md` and `awk '/^## /{c=($0=="## Changelog")} !c' README.md | wc -w`.

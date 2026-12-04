@@ -10,8 +10,8 @@ Legend: ✨ new · ⚡ faster · 💾 less VRAM · 🐛 fix · 🗑️ removed
 
 ### 1.0.1
 
-- 💾 Peak VRAM on the test clip (RX 9070 XT, tiles 128/24) down from 9.4 GB to 6.5 GB.
-- ⚡ One run on the test clip down from 19.9 s to 16.3 s.
+- 💾 About 30% less peak VRAM.
+- ⚡ About 18% faster.
 - ✨ Models are loaded and offloaded by ComfyUI's model management, including DynamicVRAM.
 - ✨ New loader input `implementation`.
 - 🗑️ `einops` is no longer required.

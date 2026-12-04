@@ -16,22 +16,22 @@ Unofficial ComfyUI nodes for [FlashVSR+](https://github.com/OpenImagingLab/Flash
 
 ### Unreleased
 
-- 💾 About 50% less peak RAM.
-- 🐛 RGBA images work.
-- 🐛 `auto` uses ComfyUI attention without a GPU.
-- 🐛 Clearer hint when int8 weights are missing.
+- 💾 Update peak RAM: about 50% lower.
+- 🐛 Fix RGBA images.
+- 🐛 Fix `auto` picking Triton without a GPU.
+- 🐛 Fix the hint for missing int8 weights.
 
 ### 1.0.1
 
-- 💾 About 30% less peak VRAM.
-- ⚡ About 18% faster.
-- ✨ Models are loaded and offloaded by ComfyUI's model management, including DynamicVRAM.
-- ✨ New loader input `implementation`.
-- 🗑️ `einops` is no longer required.
+- 💾 Update peak VRAM: about 30% lower.
+- ⚡ Update speed: about 18% faster.
+- ✨ Support ComfyUI model management, including DynamicVRAM.
+- ✨ Add loader input `implementation`.
+- 🗑️ Remove the `einops` requirement.
 
 ### 1.0.0
 
-- ✨ First release.
+- ✨ Add Loader and Upscale nodes.
 
 ## Requirements
 

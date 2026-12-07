@@ -133,3 +133,26 @@ def test_vae_mask_matches_tile_overlap(nodes, monkeypatch):
     out = nodes.FlashVSRPlusUpscale.execute(pipe, images, 1.5, "4", False, 1, False, 128, 24, True, 64, 24).result[0]
     assert out.shape == (5, 96, 96, 3)
     assert overlaps[-1] == 32
+
+
+@pytest.mark.parametrize("frames, compression, latents", [(1, "4", 1), (5, "4", 2), (17, "4", 5), (23, "4", 7), (81, "4", 21), (23, "2", 12), (5, "1", 5)])
+def test_padding_latents_are_not_decoded(nodes, monkeypatch, frames, compression, latents):
+    decoded = []
+
+    class CountingDecoder(LQDecoder):
+        def __call__(self, latents, cond, mem):
+            decoded.append(latents.shape[2])
+            return super().__call__(latents, cond, mem)
+
+    def fake_denoise(dit_patcher, lq, timeline, noise, prompt, cache_text_context, step, device, dtype):
+        return torch.zeros(noise.shape, dtype=dtype)
+
+    monkeypatch.setattr(comfy.model_management, "get_torch_device", lambda: torch.device("cpu"))
+    monkeypatch.setattr(comfy.model_management, "load_models_gpu", lambda *args, **kwargs: None)
+    monkeypatch.setattr(nodes, "_denoise", fake_denoise)
+    pipe = {"mode": "turbo", "weights": "bf16", "dit": SimpleNamespace(model=None), "decoder": SimpleNamespace(model=CountingDecoder()),
+            "prompt": torch.zeros(1, 4096), "dtype": torch.bfloat16}
+    images = torch.rand(frames, 8, 8, 3)
+    out = nodes.FlashVSRPlusUpscale.execute(pipe, images, 1.0, compression, False, 1).result[0]
+    assert sum(decoded) == latents
+    torch.testing.assert_close(out, images, atol=1e-2, rtol=0)

@@ -290,7 +290,8 @@ class FlashVSRPlusUpscale(io.ComfyNode):
                 tile = _denoise(pipe["dit"], lq[..., y1 * down:y2 * down, x1 * down:x2 * down], timeline, noise[..., y1:y2, x1:x2], pipe["prompt"], cache_text_context, step, device, dtype)
                 latents[..., y1:y2, x1:x2] += tile.float() * mask
                 weight[y1:y2, x1:x2] += mask
-            latents = (latents / weight).to(dtype)
+            # the DiT runs whole chunks, the latents after the clip's last frame are not decoded
+            latents = (latents / weight)[:, :, :1 + math.ceil((frames - 1) * repeat / TEMPORAL_DOWNSAMPLE)].to(dtype)
             del noise
 
             vae_h, vae_w = vae_tiles[0][3] - vae_tiles[0][1], vae_tiles[0][2] - vae_tiles[0][0]

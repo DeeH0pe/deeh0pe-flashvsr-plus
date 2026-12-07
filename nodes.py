@@ -161,6 +161,25 @@ def _upscale(images, out_h, out_w, pad_h, pad_w):
     return F.pad(video, (0, pad_w, 0, pad_h), mode="replicate").movedim(0, 1).unsqueeze(0)
 
 
+class _LQFrames:
+    """The upscaled clip [1,3,F,H,W] or a crop of it. Frames are upscaled on the device when a chunk needs them, so the clip is not kept in RAM."""
+
+    def __init__(self, images, size, device, dtype, region=(slice(None), slice(None))):
+        self.images, self.size, self.device, self.dtype, self.region = images, size, device, dtype, region
+        h, w = size[0] + size[2], size[1] + size[3]
+        self.shape = (1, 3, images.shape[0], len(range(h)[region[0]]), len(range(w)[region[1]]))
+
+    def crop(self, rows, cols):
+        return _LQFrames(self.images, self.size, self.device, self.dtype, (rows, cols))
+
+    def gather(self, indices):
+        frames = {}
+        for i in indices:
+            if i not in frames:
+                frames[i] = _upscale(self.images[i:i + 1].to(self.device), *self.size)[..., self.region[0], self.region[1]].to(self.dtype, copy=True)
+        return torch.cat([frames[i] for i in indices], dim=2)
+
+
 def _cache_memory(temporal_windows, height, width, dim, dtype):
     # K and V of 2 latent frames per temporal window, one token per 16x16 output pixels
     return temporal_windows * 4 * (height // 16) * (width // 16) * dim * dtype.itemsize
@@ -208,12 +227,12 @@ def _denoise(dit_patcher, lq, timeline, noise, prompt, cache_text_context, step,
     context = prompt.to(device, dtype).expand(batch, -1, -1)
     context_kv = dit.context_kv(context) if cache_text_context else None
     lq_state = [None, None]
-    dit.LQ_proj_in.stream_forward(lq[:, :, timeline[:1]].to(device), lq_state)
+    dit.LQ_proj_in.stream_forward(lq.gather(timeline[:1]), lq_state)
     caches = _kv_caches(dit_patcher, batch, lq.shape[-2], lq.shape[-1], device, dtype)
     out = []
     try:
         for i in range(chunks):
-            conditions = dit.LQ_proj_in.stream_forward(lq[:, :, timeline[1 + i * CHUNK_FRAMES:1 + (i + 1) * CHUNK_FRAMES]].to(device), lq_state)
+            conditions = dit.LQ_proj_in.stream_forward(lq.gather(timeline[1 + i * CHUNK_FRAMES:1 + (i + 1) * CHUNK_FRAMES]), lq_state)
             x = noise[:, :, i * CHUNK_LATENTS:(i + 1) * CHUNK_LATENTS].to(device, dtype)
             prediction = dit.forward_stream(x, timestep, context_kv if cache_text_context else dit.context_kv(context), conditions, i, caches, topk,
                                             write_cache=i < chunks - 1, prefetch=dit_patcher.is_dynamic())
@@ -237,7 +256,7 @@ def _decode(decoder, latents, lq, timeline, repeat, device, dtype):
         frame_start = 0 if start == 0 else start * TEMPORAL_DOWNSAMPLE - 3
         frame_stop = stop * TEMPORAL_DOWNSAMPLE - 3
         comfy.model_management.throw_exception_if_processing_interrupted()
-        out = decoder(latents[:, :, start:stop].to(device, dtype), lq[:, :, timeline[frame_start:frame_stop]].to(device, dtype), mem)
+        out = decoder(latents[:, :, start:stop].to(device, dtype), lq.gather(timeline[frame_start:frame_stop]).to(dtype), mem)
         out = out.float()
         if start == 0:
             out = torch.cat([out[:, :, :1], merge_frames(out[:, :, 1:], repeat)], dim=2)
@@ -311,8 +330,7 @@ class FlashVSRPlusUpscale(io.ComfyNode):
         tile_h, tile_w = dit_tiles[0][3] - dit_tiles[0][1], dit_tiles[0][2] - dit_tiles[0][0]
         dit_memory = _dit_memory(tile_h * down, tile_w * down)
         cache_memory = _cache_memory(CACHE_WINDOWS[pipe["mode"]], tile_h * down, tile_w * down, 1536, dtype)
-        # RAM left for the K/V cache after the LQ frames
-        cache_ram = max(0, _cache_ram(device) - 3 * frames * lat_h * lat_w * down * down * lq_dtype.itemsize)
+        cache_ram = _cache_ram(device)
         # the DiT weights are only offloaded for the part of the cache that does not fit in RAM
         min_cache_memory = max(0, cache_memory - cache_ram)
         if cache_ram > 0 and _weight_memory(pipe["dit"].model, dtype) + dit_memory + cache_memory > comfy.model_management.get_total_memory(device) - comfy.model_management.extra_reserved_memory():
@@ -321,10 +339,7 @@ class FlashVSRPlusUpscale(io.ComfyNode):
         with comfy.model_prefetch.pause_malloc_graph():
             comfy.model_management.load_models_gpu([pipe["dit"]], memory_required=max(dit_memory + cache_memory, frame_memory),
                                                    minimum_memory_required=max(dit_memory + min_cache_memory, frame_memory))
-        # the LQ frames are kept once in the LQ projection dtype, chunks are gathered through timeline
-        lq = torch.empty(1, 3, frames, out_h + pad_h, out_w + pad_w, dtype=lq_dtype)
-        for i in range(frames):
-            lq[:, :, i:i + 1] = _upscale(images[i:i + 1].to(device), out_h, out_w, pad_h, pad_w).to(lq_dtype)
+        lq = _LQFrames(images, (out_h, out_w, pad_h, pad_w), device, lq_dtype)
         vae_tiles = _latent_tiles(lat_h, lat_w, vae_tile_size * scale / down, vae_overlap) if vae_tiled else [(0, 0, lat_w, lat_h)]
 
         logging.info(f"FlashVSR+: {pipe['mode']} ({pipe['weights']}), {frames} frames {width}x{height} -> {out_w}x{out_h} (x{scale:g}), "
@@ -361,7 +376,7 @@ class FlashVSRPlusUpscale(io.ComfyNode):
             # model frame t shows padded frame 0 or 1 + (t - 1) // repeat, every padded frame past the clip shows its last frame
             timeline = [min(0 if t == 0 else 1 + (t - 1) // repeat, frames - 1) for t in range(1 + chunks * CHUNK_FRAMES)]
             for x1, y1, x2, y2 in dit_tiles:
-                tile = _denoise(pipe["dit"], lq[..., y1 * down:y2 * down, x1 * down:x2 * down], timeline, noise[..., y1:y2, x1:x2], pipe["prompt"], cache_text_context, step, device, dtype)
+                tile = _denoise(pipe["dit"], lq.crop(slice(y1 * down, y2 * down), slice(x1 * down, x2 * down)), timeline, noise[..., y1:y2, x1:x2], pipe["prompt"], cache_text_context, step, device, dtype)
                 latents[..., y1:y2, x1:x2] += tile.float() * mask
                 weight[y1:y2, x1:x2] += mask
             # the DiT runs whole chunks, the latents after the clip's last frame are not decoded
@@ -385,7 +400,7 @@ class FlashVSRPlusUpscale(io.ComfyNode):
                 if tile_h == 0 or tile_w == 0:
                     continue
                 tile_mask = (mask / weight[region])[:tile_h, :tile_w].to(device)
-                for start, chunk in _decode(pipe["decoder"].model, latents[..., y1:y2, x1:x2], lq[..., region[0], region[1]], timeline, repeat, device, decoder_dtype):
+                for start, chunk in _decode(pipe["decoder"].model, latents[..., y1:y2, x1:x2], lq.crop(*region), timeline, repeat, device, decoder_dtype):
                     chunk = chunk[0, :, :frames - start, :tile_h, :tile_w]
                     if len(vae_tiles) == 1:
                         target[start:start + chunk.shape[1]] = chunk.movedim(0, -1)

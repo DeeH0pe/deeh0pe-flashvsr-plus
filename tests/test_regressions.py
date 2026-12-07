@@ -226,7 +226,7 @@ def denoise_tiny(nodes, monkeypatch, device, turbo=False, chunks=4, step=lambda:
     frames = 1 + chunks * nodes.CHUNK_FRAMES
     noise = torch.randn(1, 16, chunks * nodes.CHUNK_LATENTS, 32, 32, generator=generator)
     with torch.inference_mode():
-        return nodes._denoise(patcher, torch.zeros(1, 3, 1, 256, 256), [0] * frames, noise, torch.randn(1, 8, 32, generator=generator), True, step, device, dtype)
+        return nodes._denoise(patcher, nodes._LQFrames(torch.zeros(1, 64, 64, 3), (256, 256, 0, 0), device, dtype), [0] * frames, noise, torch.randn(1, 8, 32, generator=generator), True, step, device, dtype)
 
 
 # K and V of one temporal window (2 latent frames) of the tiny DiT in float32
@@ -372,3 +372,62 @@ def test_dit_weights_stay_loaded_for_cache(nodes, monkeypatch):
         with pytest.raises(Built):
             nodes.FlashVSRPlusUpscale.execute(pipe, torch.rand(1, 240, 518, 3), 4.0, "4", False, 1)
         assert requests[-1] == (working_set + cache, minimum)
+
+
+@pytest.mark.parametrize("rows,cols,local_range,static", [(3, 3, 3, False), (4, 4, 3, True), (5, 8, 3, True), (4, 4, 11, False)])
+def test_static_mask_matches_scores(nodes, monkeypatch, rows, cols, local_range, static):
+    sparse = sys.modules["flashvsr_plus.models.sparse"]
+    q, k = torch.randn(1, 2, 2 * rows * cols, 8, 16), torch.randn(1, 2, 3 * rows * cols, 8, 16)
+    args = (q, k, (2, rows, cols), int((rows * cols) ** 2 * 2.5) - 1, local_range)
+    mask = sparse.stream_block_mask(*args)
+    candidates = sparse._candidate_mask(q.shape[2], k.shape[2], rows, cols, local_range, "cpu")
+    assert bool((mask == candidates).all()) == static
+    # without the shortcut
+    monkeypatch.setattr(sparse, "_local_pairs", lambda size, local_range: 1 << 20)
+    assert torch.equal(mask, sparse.stream_block_mask(*args))
+
+
+def test_lq_conv_matches_conv3d(nodes):
+    conditioning = sys.modules["flashvsr_plus.models.conditioning"]
+    conv = comfy.ops.disable_weight_init.Conv3d(6, 8, kernel_size=(4, 3, 3), stride=(2, 1, 1))
+    torch.nn.init.normal_(conv.weight)
+    torch.nn.init.normal_(conv.bias)
+    x, cache = torch.randn(1, 6, 16, 5, 7), torch.randn(1, 6, 2, 5, 7)
+    for c, front in ((None, 2), (cache, 0)):
+        padded = torch.nn.functional.pad(x if c is None else torch.cat([c, x], dim=2), (1, 1, 1, 1, front, 0), mode="replicate")
+        torch.testing.assert_close(conditioning.causal_conv(conv, x, c), conv(padded), atol=1e-4, rtol=1e-4)
+
+
+def test_decoder_matches_plain_layer_order(nodes):
+    """Two chunks against every layer in checkpoint order, one frame at a time."""
+    decoder_module = sys.modules["flashvsr_plus.models.decoder"]
+    torch.manual_seed(0)
+    decoder = nodes.TinyDecoder()
+    for p in decoder.parameters():
+        torch.nn.init.normal_(p, std=0.5 / max(p[0].numel(), 1) ** 0.5)
+    latents, cond = torch.randn(1, 16, 3, 2, 2), torch.rand(1, 3, 9, 16, 16)
+
+    def plain(latents, cond, mem):
+        frames = list(torch.cat([decoder_module.pixel_unshuffle_cond(cond), latents.transpose(1, 2)], dim=2)[0].split(1))
+        for i, block in enumerate(decoder.decoder):
+            if isinstance(block, decoder_module.MemBlock):
+                past = [torch.zeros_like(frames[0]) if mem[i] is None else mem[i]] + frames[:-1]
+                mem[i] = frames[-1]
+                frames = [block(x, p) for x, p in zip(frames, past)]
+            else:
+                frames = [y for x in frames for y in block(x.clone()).split(1)]
+        return torch.stack(frames, dim=2)
+
+    mem, plain_mem = [None] * len(decoder.decoder), [None] * len(decoder.decoder)
+    with torch.inference_mode():
+        for a, b, start, stop, skip in ((0, 2, 0, 5, 3), (2, 3, 5, 9, 0)):
+            chunk = latents[:, :, a:b], cond[:, :, start:stop]
+            torch.testing.assert_close(decoder(*chunk, mem), plain(*chunk, plain_mem)[:, :, skip:], atol=1e-5, rtol=1e-4)
+
+
+def test_color_correction_keeps_detail_of_generated(nodes):
+    video = sys.modules["flashvsr_plus.video"]
+    generated, reference = torch.rand(1, 3, 2, 40, 40) * 0.4 + 0.3, torch.rand(1, 3, 2, 40, 40) * 0.4 + 0.3
+    content, style = generated[0].transpose(0, 1), reference[0].transpose(0, 1)
+    expected = (content - video._low_frequency(content, 5) + video._low_frequency(style, 5)).clamp(0, 1).transpose(0, 1)[None]
+    torch.testing.assert_close(video.wavelet_color_correction(generated, reference), expected, atol=1e-6, rtol=0)

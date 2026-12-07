@@ -18,6 +18,10 @@ It includes a Triton sparse attention kernel with RDNA4 tuning, and ComfyUI hand
 
 ## Changelog
 
+### 1.0.3
+
+- ✨ Add an icon and banner, so the node is easier to spot in the Comfy Registry and ComfyUI Manager.
+
 ### 1.0.2
 
 - 🐛 Fix RGBA input such as PNG sequences with transparency: it failed with a channel error, now the alpha channel is ignored.

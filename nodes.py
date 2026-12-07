@@ -140,7 +140,10 @@ class FlashVSRPlusLoader(io.ComfyNode):
         lq_dtype = torch.float16 if comfy.model_management.should_use_fp16(load_device) else dtype
         dit = FlashVSRDiT(mode == "turbo", use_triton, dtype=dtype, lq_dtype=lq_dtype, operations=operations)
         sd = _load_state_dict(dit_path, int8)
-        sd.update({"LQ_proj_in." + k: v for k, v in comfy.utils.load_torch_file(lq_path).items()})
+        if not int8:
+            # the checkpoints are float32, DynamicVRAM would keep them that way in RAM and VRAM
+            sd = {k: v.to(dtype) for k, v in sd.items()}
+        sd.update({"LQ_proj_in." + k: v.to(lq_dtype) for k, v in comfy.utils.load_torch_file(lq_path).items()})
         dit_patcher = _patcher(dit, sd, load_device, offload_device, os.path.basename(dit_path))
         del sd
 

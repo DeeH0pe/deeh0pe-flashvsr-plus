@@ -203,8 +203,8 @@ def _dit_memory(height, width):
 
 
 def _decoder_memory(height, width):
-    # measured on gfx1201, bytes per output pixel of one serial decoder tile
-    return height * width * 2000
+    # measured on gfx1201, bytes per output pixel of one serial fp16 decoder tile
+    return height * width * 2200
 
 
 def _frame_memory(height, width):

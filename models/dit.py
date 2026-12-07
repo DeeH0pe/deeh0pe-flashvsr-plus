@@ -5,6 +5,7 @@ import comfy.model_prefetch
 from .blocks import DiTBlock, OutputHead
 from .conditioning import LQProjection
 from .embeddings import rope_freqs_3d, sinusoidal_embedding_1d
+from .sparse import window_order
 
 # turbo keeps full sparse attention only in these layers, the rest use short-range sliding attention
 TURBO_ORIGINAL_LAYERS = (0, 6, 12, 18, 24)
@@ -50,16 +51,18 @@ class FlashVSRDiT(nn.Module):
         time_modulation = self.time_projection(time_embedding).unflatten(1, (6, self.dim))
         x = self.patch_embedding(x)
         token_shape = tuple(x.shape[2:])
-        x = x.permute(0, 2, 3, 4, 1).flatten(1, 3)
-        freqs = rope_freqs_3d(token_shape, self.dim // self.num_heads, x.device, temporal_offset=4 * chunk_index)
+        # the blocks work on tokens in the window order of the sparse attention
+        order = window_order(token_shape, x.device)
+        x = x.permute(0, 2, 3, 4, 1).flatten(1, 3)[:, order]
+        freqs = rope_freqs_3d(token_shape, self.dim // self.num_heads, x.device, temporal_offset=4 * chunk_index)[:, :, order]
         queue = comfy.model_prefetch.make_prefetch_queue(list(self.blocks), x.device, {"prefetch_dynamic_vbars": prefetch})
         for i, block in enumerate(self.blocks):
             comfy.model_prefetch.prefetch_queue_pop(queue, x.device, block, x.dtype)
             if i < len(layer_conditions):
-                x = x + layer_conditions[i].to(x.dtype)
+                x = x + layer_conditions[i][:, order].to(x.dtype)
             x = block(x, context_kv[i], time_modulation, freqs, token_shape, caches[i], topk, write_cache)
         comfy.model_prefetch.prefetch_queue_pop(queue, x.device, None)
-        x = self.head(x, time_embedding)
+        x = self.head(x, time_embedding)[:, order.argsort()]
         frames, height, width = token_shape
         x = x.view(x.shape[0], frames, height, width, 1, 2, 2, self.out_channels)
         return x.permute(0, 7, 1, 4, 2, 5, 3, 6).reshape(x.shape[0], self.out_channels, frames, height * 2, width * 2)

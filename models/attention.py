@@ -1,10 +1,12 @@
+import math
+
 import torch
 import torch.nn as nn
 
 from comfy.ldm.flux.math import apply_rope
 from comfy.ldm.modules.attention import AttentionTensorContainer, ComfyAttention, optimized_attention
 
-from .sparse import WINDOW, partition_heads, reverse_heads, stream_block_mask
+from .sparse import WINDOW, stream_block_mask
 
 try:
     from .triton_attention import stream_block_sparse_attention
@@ -62,9 +64,10 @@ class StreamSelfAttention(nn.Module):
 
     def forward(self, x, freqs, token_shape, cache, topk, write_cache):
         q, k = apply_rope(self._heads(self.norm_q(self.q(x))), self._heads(self.norm_k(self.k(x))), freqs)
-        q_windows = partition_heads(q, token_shape)
-        k_windows = partition_heads(k, token_shape)
-        v_windows = partition_heads(self._heads(self.v(x)), token_shape)
+        # the tokens are in window order
+        blocks = (-1, math.prod(WINDOW))
+        q_windows, k_windows = q.unflatten(2, blocks), k.unflatten(2, blocks)
+        v_windows = self._heads(self.v(x)).unflatten(2, blocks)
         del q, k
         k_windows = cache.prepend(0, k_windows)
         v_windows = cache.prepend(1, v_windows)
@@ -83,10 +86,8 @@ class StreamSelfAttention(nn.Module):
             del v_windows
         else:
             del k_windows, v_windows
-        out = out.reshape(q_windows.shape)
         del q_windows
-        out = reverse_heads(out, token_shape)
-        return self.o(out.transpose(1, 2).reshape(x.shape[0], x.shape[1], self.dim))
+        return self.o(out.flatten(2, 3).transpose(1, 2).reshape(x.shape[0], x.shape[1], self.dim))
 
 
 class CrossAttention(nn.Module):

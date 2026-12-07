@@ -5,23 +5,12 @@ import torch
 WINDOW = (2, 8, 8)
 
 
-def partition_heads(value, token_shape):
-    """[B,H,S,D] -> [B,H,blocks,block_tokens,D] in (2,8,8) token windows."""
-    batch, heads, _, dim = value.shape
+def window_order(token_shape, device):
+    """Token indices that put [frames, height, width] tokens in (2,8,8) window order."""
     frames, height, width = token_shape
     wf, wh, ww = WINDOW
-    nf, nh, nw = frames // wf, height // wh, width // ww
-    value = value.view(batch, heads, nf, wf, nh, wh, nw, ww, dim).permute(0, 1, 2, 4, 6, 3, 5, 7, 8)
-    return value.reshape(batch, heads, nf * nh * nw, wf * wh * ww, dim)
-
-
-def reverse_heads(windows, token_shape):
-    batch, heads, _, _, dim = windows.shape
-    frames, height, width = token_shape
-    wf, wh, ww = WINDOW
-    nf, nh, nw = frames // wf, height // wh, width // ww
-    value = windows.view(batch, heads, nf, nh, nw, wf, wh, ww, dim).permute(0, 1, 2, 5, 3, 6, 4, 7, 8)
-    return value.reshape(batch, heads, frames * height * width, dim)
+    order = torch.arange(frames * height * width, device=device)
+    return order.view(frames // wf, wf, height // wh, wh, width // ww, ww).permute(0, 2, 4, 1, 3, 5).flatten()
 
 
 def _candidate_mask(query_blocks, key_blocks, rows, cols, local_range, device):

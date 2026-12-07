@@ -56,7 +56,7 @@ def test_rgba_input(nodes, monkeypatch):
         assert lq.shape[1] == 3
         return torch.zeros(noise.shape, dtype=dtype)
 
-    def fake_decode(decoder, latents, lq, timeline, device, dtype):
+    def fake_decode(decoder, latents, lq, timeline, repeat, device, dtype):
         assert lq.shape[1] == 3
         yield 0, torch.zeros(1, 3, latents.shape[2] * 4 - 3, latents.shape[-2] * 8, latents.shape[-1] * 8, dtype=dtype)
 

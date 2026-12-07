@@ -178,8 +178,9 @@ def _denoise(dit_patcher, lq, timeline, noise, prompt, cache_text_context, step,
     return torch.cat(out, dim=2)
 
 
-def _decode(decoder, latents, lq, timeline, device, dtype):
-    """Decode in 4-latent chunks that share the decoder's temporal memory, yields the first frame index and the [-1, 1] frames of each chunk on the CPU."""
+def _decode(decoder, latents, lq, timeline, repeat, device, dtype):
+    """Decode in 4-latent chunks that share the decoder's temporal memory, yields the first output frame index and the [-1, 1] output frames of each chunk.
+    Output frame f > 0 merges the repeated model frames 1 + (f - 1) * repeat ... f * repeat, chunks never split such a group."""
     mem = [None] * len(decoder.decoder)
     for start in range(0, latents.shape[2], CHUNK_LATENTS):
         stop = min(start + CHUNK_LATENTS, latents.shape[2])
@@ -188,7 +189,12 @@ def _decode(decoder, latents, lq, timeline, device, dtype):
         frame_stop = stop * TEMPORAL_DOWNSAMPLE - 3
         comfy.model_management.throw_exception_if_processing_interrupted()
         out = decoder(latents[:, :, start:stop].to(device, dtype), lq[:, :, timeline[frame_start:frame_stop]].to(device, dtype), mem)
-        yield frame_start, out.float().mul_(2).sub_(1).cpu()
+        out = out.float().mul_(2).sub_(1)
+        if start == 0:
+            out = torch.cat([out[:, :, :1], merge_frames(out[:, :, 1:], repeat)], dim=2)
+        else:
+            out = merge_frames(out, repeat)
+        yield math.ceil(frame_start / repeat), out
 
 
 def _dit_memory(height, width):
@@ -299,36 +305,32 @@ class FlashVSRPlusUpscale(io.ComfyNode):
             vae_h, vae_w = vae_tiles[0][3] - vae_tiles[0][1], vae_tiles[0][2] - vae_tiles[0][0]
             with comfy.model_prefetch.pause_malloc_graph():
                 comfy.model_management.load_models_gpu([pipe["decoder"]], memory_required=_decoder_memory(vae_h * down, vae_w * down))
-            decoder = pipe["decoder"].model
-            shape = (1, 3, latents.shape[2] * TEMPORAL_DOWNSAMPLE - 3, lq.shape[-2], lq.shape[-1])
-            if len(vae_tiles) == 1:
-                decoded = torch.empty(shape, dtype=decoder_dtype)
-                for start, chunk in _decode(decoder, latents, lq, timeline, device, decoder_dtype):
-                    decoded[:, :, start:start + chunk.shape[2]] = chunk
-            else:
-                decoded = torch.zeros(shape)
-                weight = torch.zeros(lq.shape[-2], lq.shape[-1])
-                mask = create_feather_mask(vae_h * down, vae_w * down, vae_overlap * down)
-                for x1, y1, x2, y2 in vae_tiles:
-                    region = (slice(y1 * down, y2 * down), slice(x1 * down, x2 * down))
-                    for start, chunk in _decode(decoder, latents[..., y1:y2, x1:x2], lq[..., region[0], region[1]], timeline, device, decoder_dtype):
-                        decoded[:, :, start:start + chunk.shape[2], region[0], region[1]] += chunk.float() * mask
-                    weight[region] += mask
-                decoded /= weight
+            # tiles are blended straight into the output, their masks are normalized so the weights of every pixel sum to 1
+            out = torch.zeros(frames, out_h, out_w, 3, device=comfy.model_management.intermediate_device())
+            mask = create_feather_mask(vae_h * down, vae_w * down, vae_overlap * down if len(vae_tiles) > 1 else 0)
+            weight = torch.zeros(lq.shape[-2], lq.shape[-1])
+            for x1, y1, x2, y2 in vae_tiles:
+                weight[y1 * down:y2 * down, x1 * down:x2 * down] += mask
+            for x1, y1, x2, y2 in vae_tiles:
+                region = (slice(y1 * down, y2 * down), slice(x1 * down, x2 * down))
+                target = out[:, region[0], region[1]]
+                tile_h, tile_w = target.shape[1:3]
+                # nothing to decode for tiles that only cover the padding
+                if tile_h == 0 or tile_w == 0:
+                    continue
+                tile_mask = (mask / weight[region])[:tile_h, :tile_w].to(device)
+                for start, chunk in _decode(pipe["decoder"].model, latents[..., y1:y2, x1:x2], lq[..., region[0], region[1]], timeline, repeat, device, decoder_dtype):
+                    chunk = chunk[0, :, :frames - start, :tile_h, :tile_w] * tile_mask
+                    target[start:start + chunk.shape[1]] += chunk.movedim(0, -1).to(out.device)
         finally:
             torch.backends.cudnn.enabled = cudnn_enabled
+        del lq, latents
 
-        out = torch.empty(frames, out_h, out_w, 3, device=comfy.model_management.intermediate_device())
-        for start in range(0, frames, CHUNK_FRAMES):
-            stop = min(start + CHUNK_FRAMES, frames)
-            # output frame f > 0 merges the repeated model frames 1 + (f - 1) * repeat ... f * repeat
-            first = max(start, 1)
-            chunk = merge_frames(decoded[:, :, 1 + (first - 1) * repeat:1 + (stop - 1) * repeat], repeat)
-            if start == 0:
-                chunk = torch.cat([decoded[:, :, :1], chunk], dim=2)
-            if color_correction:
-                chunk = wavelet_color_correction(chunk, _upscale(images[start:stop], out_h, out_w, pad_h, pad_w))
-            out[start:stop] = chunk[0, :, :, :out_h, :out_w].movedim(0, -1)
+        if color_correction:
+            for start in range(0, frames, CHUNK_FRAMES):
+                chunk = out[start:start + CHUNK_FRAMES]
+                reference = _upscale(images[start:start + CHUNK_FRAMES], out_h, out_w, 0, 0)
+                chunk.copy_(wavelet_color_correction(chunk.movedim(-1, 0).unsqueeze(0), reference)[0].movedim(0, -1))
         return io.NodeOutput(out.add_(1.0).mul_(0.5).clamp_(0.0, 1.0))
 
 

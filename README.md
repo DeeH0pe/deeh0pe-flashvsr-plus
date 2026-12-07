@@ -1,4 +1,4 @@
-![FlashVSR+: video upscaling for ComfyUI](assets/banner.svg)
+<p align="center"><img src="assets/banner.svg" alt="FlashVSR+: video upscaling for ComfyUI" width="600"></p>
 
 # FlashVSR+ for ComfyUI
 

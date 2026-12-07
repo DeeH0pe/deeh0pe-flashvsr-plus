@@ -20,6 +20,8 @@ Repository = "https://github.com/DeeH0pe/deeh0pe-flashvsr-plus"
 [tool.comfy]
 PublisherId = "deeh0pe"
 DisplayName = "FlashVSR+ (DeeH0pe)"
+Icon = "https://raw.githubusercontent.com/DeeH0pe/deeh0pe-flashvsr-plus/main/assets/icon.svg"
+Banner = "https://raw.githubusercontent.com/DeeH0pe/deeh0pe-flashvsr-plus/main/assets/banner.svg"
 
 [tool.setuptools.packages.find]
 include = ["models*"]

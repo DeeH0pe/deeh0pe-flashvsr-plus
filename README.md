@@ -12,6 +12,7 @@ It includes a Triton sparse attention kernel with RDNA4 tuning, and ComfyUI hand
 
 - Tuned for AMD ROCm on Windows.
 - ComfyUI model management, including DynamicVRAM.
+- Memory-saving frame handling: upscaled input frames are stored once in bf16 and sent to the GPU in 16-frame chunks, so longer clips fit in RAM.
 - Triton sparse attention kernel, with ComfyUI attention as fallback.
 - Spatial tiling, set separately for the DiT and the decoder.
 - Optional int8 DiT weights.

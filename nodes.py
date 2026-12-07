@@ -195,6 +195,8 @@ def _decode(decoder, latents, lq, timeline, repeat, device, dtype):
         else:
             out = merge_frames(out, repeat)
         yield math.ceil(frame_start / repeat), out
+        # free the chunk before the next one is decoded
+        del out
 
 
 def _dit_memory(height, width):
@@ -202,9 +204,9 @@ def _dit_memory(height, width):
     return height * width * 7500
 
 
-def _decoder_memory(height, width):
-    # measured on gfx1201, bytes per output pixel of one serial fp16 decoder tile
-    return height * width * 2200
+def _decoder_memory(height, width, dtype):
+    # measured on gfx1201, bytes per output pixel of one serial decoder tile
+    return height * width * {torch.float16: 2200, torch.bfloat16: 3300, torch.float32: 4300}[dtype]
 
 
 def _frame_memory(height, width):
@@ -309,7 +311,7 @@ class FlashVSRPlusUpscale(io.ComfyNode):
 
             vae_h, vae_w = vae_tiles[0][3] - vae_tiles[0][1], vae_tiles[0][2] - vae_tiles[0][0]
             with comfy.model_prefetch.pause_malloc_graph():
-                comfy.model_management.load_models_gpu([pipe["decoder"]], memory_required=max(_decoder_memory(vae_h * down, vae_w * down), _frame_memory(out_h, out_w) if color_correction else 0))
+                comfy.model_management.load_models_gpu([pipe["decoder"]], memory_required=max(_decoder_memory(vae_h * down, vae_w * down, decoder_dtype), _frame_memory(out_h, out_w) if color_correction else 0))
             # tiles are blended straight into the output, their masks are normalized so the weights of every pixel sum to 1
             out = torch.zeros(frames, out_h, out_w, 3, device=comfy.model_management.intermediate_device())
             mask = create_feather_mask(vae_h * down, vae_w * down, vae_overlap * down if len(vae_tiles) > 1 else 0)
@@ -327,6 +329,7 @@ class FlashVSRPlusUpscale(io.ComfyNode):
                 for start, chunk in _decode(pipe["decoder"].model, latents[..., y1:y2, x1:x2], lq[..., region[0], region[1]], timeline, repeat, device, decoder_dtype):
                     chunk = chunk[0, :, :frames - start, :tile_h, :tile_w] * tile_mask
                     target[start:start + chunk.shape[1]] += chunk.movedim(0, -1).to(out.device)
+                    del chunk
         finally:
             torch.backends.cudnn.enabled = cudnn_enabled
         del lq, latents

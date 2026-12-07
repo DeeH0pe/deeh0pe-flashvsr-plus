@@ -1,3 +1,4 @@
+import gc
 import json
 import os
 from types import SimpleNamespace
@@ -156,3 +157,41 @@ def test_padding_latents_are_not_decoded(nodes, monkeypatch, frames, compression
     out = nodes.FlashVSRPlusUpscale.execute(pipe, images, 1.0, compression, False, 1).result[0]
     assert sum(decoded) == latents
     torch.testing.assert_close(out, images, atol=1e-2, rtol=0)
+
+
+def test_decoded_chunks_are_released(nodes, monkeypatch):
+    alive = []
+
+    class TrackingDecoder(LQDecoder):
+        def __call__(self, latents, cond, mem):
+            # a decoded 16-frame chunk before and after it is cropped to the 8x8 output
+            alive.append(sum(type(t) is torch.Tensor and t is not cond and t.shape in ((1, 3, 16, 128, 128), (3, 16, 8, 8)) for t in gc.get_objects()))
+            return super().__call__(latents, cond, mem)
+
+    def fake_denoise(dit_patcher, lq, timeline, noise, prompt, cache_text_context, step, device, dtype):
+        return torch.zeros(noise.shape, dtype=dtype)
+
+    monkeypatch.setattr(comfy.model_management, "get_torch_device", lambda: torch.device("cpu"))
+    monkeypatch.setattr(comfy.model_management, "load_models_gpu", lambda *args, **kwargs: None)
+    monkeypatch.setattr(nodes, "_denoise", fake_denoise)
+    pipe = {"mode": "turbo", "weights": "bf16", "dit": SimpleNamespace(model=None), "decoder": SimpleNamespace(model=TrackingDecoder()),
+            "prompt": torch.zeros(1, 4096), "dtype": torch.bfloat16, "decoder_dtype": torch.float32}
+    nodes.FlashVSRPlusUpscale.execute(pipe, torch.rand(45, 8, 8, 3), 1.0, "4", False, 1)
+    assert alive == [0, 0, 0]
+
+
+# peak bytes per output pixel of the real decoder on gfx1201, 512x512, 45 frames
+@pytest.mark.parametrize("decoder_dtype, measured", [(torch.float16, 1984), (torch.bfloat16, 3011), (torch.float32, 3924)])
+def test_decoder_memory_covers_dtype(nodes, monkeypatch, decoder_dtype, measured):
+    required = []
+
+    def fake_denoise(dit_patcher, lq, timeline, noise, prompt, cache_text_context, step, device, dtype):
+        return torch.zeros(noise.shape, dtype=dtype)
+
+    monkeypatch.setattr(comfy.model_management, "get_torch_device", lambda: torch.device("cpu"))
+    monkeypatch.setattr(comfy.model_management, "load_models_gpu", lambda models, memory_required: required.append(memory_required))
+    monkeypatch.setattr(nodes, "_denoise", fake_denoise)
+    pipe = {"mode": "turbo", "weights": "bf16", "dit": SimpleNamespace(model=None), "decoder": SimpleNamespace(model=LQDecoder()),
+            "prompt": torch.zeros(1, 4096), "dtype": torch.bfloat16, "decoder_dtype": decoder_dtype}
+    nodes.FlashVSRPlusUpscale.execute(pipe, torch.rand(1, 8, 8, 3), 1.0, "4", False, 1)
+    assert required[-1] >= 128 * 128 * measured

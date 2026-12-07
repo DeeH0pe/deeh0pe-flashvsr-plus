@@ -108,7 +108,7 @@ Then select `weights = int8`.
 | `temporal_compression` | `4` | Lower to `2` or `1` for large motion. Slower. |
 | `color_correction` | off | Matches low-frequency color to the input. |
 | `seed` | `1` | Noise seed. |
-| `dit_tiled` / `dit_tile_size` / `dit_overlap` | off / 128 / 24 | DiT spatial tiles, in input pixels. |
+| `dit_tiled` / `dit_tile_size` / `dit_overlap` | off / 128 / 24 | DiT spatial tiles, in input pixels. Lowers quality, use only as a last resort. |
 | `vae_tiled` / `vae_tile_size` / `vae_overlap` | off / 128 / 24 | Decoder spatial tiles, in input pixels. |
 | `cache_text_context` | on | Computes the text K/V once per run. |
 
@@ -116,7 +116,8 @@ An example workflow is in `example_workflow/`.
 
 ## Tips
 
-- Out of VRAM: enable `dit_tiled` and `vae_tiled`; 128/24 is a safe start.
+- Out of VRAM: enable `vae_tiled` first; 128/24 is a safe start.
+- Use `dit_tiled` only if it still runs out of VRAM. It lowers quality because the DiT processes each tile without seeing the rest of the frame. Use the largest `dit_tile_size` that fits.
 - All frames are held in memory, so split very long videos.
 
 ## Credits

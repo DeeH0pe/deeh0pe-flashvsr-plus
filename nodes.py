@@ -135,12 +135,14 @@ class FlashVSRPlusLoader(io.ComfyNode):
         dit_patcher = _patcher(dit, sd, load_device, offload_device, os.path.basename(dit_path))
         del sd
 
-        decoder = TinyDecoder().to(dtype)
+        # MIOpen has Winograd convolutions for fp16 but not for bf16
+        decoder_dtype = comfy.model_management.vae_dtype(load_device, [torch.float16, torch.bfloat16])
+        decoder = TinyDecoder().to(decoder_dtype)
         decoder_patcher = _patcher(decoder, comfy.utils.load_torch_file(decoder_path), load_device, comfy.model_management.vae_offload_device(), "TCDecoder.ckpt")
 
         prompt = torch.load(os.path.join(PACKAGE_ROOT, "prompt_tensor", "posi_prompt.pth"), map_location="cpu", weights_only=True).squeeze(0)
         logging.info(f"FlashVSR+: {mode} ({weights}), {'Triton' if use_triton else 'ComfyUI'} sparse attention")
-        return io.NodeOutput({"mode": mode, "weights": weights, "dit": dit_patcher, "decoder": decoder_patcher, "prompt": prompt, "dtype": dtype})
+        return io.NodeOutput({"mode": mode, "weights": weights, "dit": dit_patcher, "decoder": decoder_patcher, "prompt": prompt, "dtype": dtype, "decoder_dtype": decoder_dtype})
 
 
 def _upscale(images, out_h, out_w, pad_h, pad_w):
@@ -186,7 +188,7 @@ def _decode(decoder, latents, lq, timeline, device, dtype):
         frame_stop = stop * TEMPORAL_DOWNSAMPLE - 3
         comfy.model_management.throw_exception_if_processing_interrupted()
         out = decoder(latents[:, :, start:stop].to(device, dtype), lq[:, :, timeline[frame_start:frame_stop]].to(device, dtype), mem)
-        yield frame_start, out.mul_(2).sub_(1).cpu()
+        yield frame_start, out.float().mul_(2).sub_(1).cpu()
 
 
 def _dit_memory(height, width):
@@ -230,7 +232,7 @@ class FlashVSRPlusUpscale(io.ComfyNode):
         frames, height, width = images.shape[:3]
         out_h, out_w = round(height * scale), round(width * scale)
         device = comfy.model_management.get_torch_device()
-        dtype = pipe["dtype"]
+        dtype, decoder_dtype = pipe["dtype"], pipe["decoder_dtype"]
         down = SPATIAL_DOWNSAMPLE
 
         pad_h, pad_w = -out_h % INPUT_MULTIPLE, -out_w % INPUT_MULTIPLE
@@ -291,7 +293,7 @@ class FlashVSRPlusUpscale(io.ComfyNode):
                 latents[..., y1:y2, x1:x2] += tile.float() * mask
                 weight[y1:y2, x1:x2] += mask
             # the DiT runs whole chunks, the latents after the clip's last frame are not decoded
-            latents = (latents / weight)[:, :, :1 + math.ceil((frames - 1) * repeat / TEMPORAL_DOWNSAMPLE)].to(dtype)
+            latents = (latents / weight)[:, :, :1 + math.ceil((frames - 1) * repeat / TEMPORAL_DOWNSAMPLE)].to(decoder_dtype)
             del noise
 
             vae_h, vae_w = vae_tiles[0][3] - vae_tiles[0][1], vae_tiles[0][2] - vae_tiles[0][0]
@@ -300,8 +302,8 @@ class FlashVSRPlusUpscale(io.ComfyNode):
             decoder = pipe["decoder"].model
             shape = (1, 3, latents.shape[2] * TEMPORAL_DOWNSAMPLE - 3, lq.shape[-2], lq.shape[-1])
             if len(vae_tiles) == 1:
-                decoded = torch.empty(shape, dtype=dtype)
-                for start, chunk in _decode(decoder, latents, lq, timeline, device, dtype):
+                decoded = torch.empty(shape, dtype=decoder_dtype)
+                for start, chunk in _decode(decoder, latents, lq, timeline, device, decoder_dtype):
                     decoded[:, :, start:start + chunk.shape[2]] = chunk
             else:
                 decoded = torch.zeros(shape)
@@ -309,7 +311,7 @@ class FlashVSRPlusUpscale(io.ComfyNode):
                 mask = create_feather_mask(vae_h * down, vae_w * down, vae_overlap * down)
                 for x1, y1, x2, y2 in vae_tiles:
                     region = (slice(y1 * down, y2 * down), slice(x1 * down, x2 * down))
-                    for start, chunk in _decode(decoder, latents[..., y1:y2, x1:x2], lq[..., region[0], region[1]], timeline, device, dtype):
+                    for start, chunk in _decode(decoder, latents[..., y1:y2, x1:x2], lq[..., region[0], region[1]], timeline, device, decoder_dtype):
                         decoded[:, :, start:start + chunk.shape[2], region[0], region[1]] += chunk.float() * mask
                     weight[region] += mask
                 decoded /= weight

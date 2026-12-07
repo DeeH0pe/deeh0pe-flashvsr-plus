@@ -65,7 +65,7 @@ def test_rgba_input(nodes, monkeypatch):
     monkeypatch.setattr(nodes, "_denoise", fake_denoise)
     monkeypatch.setattr(nodes, "_decode", fake_decode)
     pipe = {"mode": "turbo", "weights": "bf16", "dit": SimpleNamespace(model=None), "decoder": SimpleNamespace(model=None),
-            "prompt": torch.zeros(1, 4096), "dtype": torch.bfloat16}
+            "prompt": torch.zeros(1, 4096), "dtype": torch.bfloat16, "decoder_dtype": torch.float32}
     images = torch.rand(3, 8, 8, 4)
     out = nodes.FlashVSRPlusUpscale.execute(pipe, images, 1.0, "4", True, 1).result[0]
     assert out.shape == (3, 8, 8, 3)
@@ -89,7 +89,7 @@ def test_output_frames_follow_input(nodes, monkeypatch, compression, vae_tiled):
     monkeypatch.setattr(comfy.model_management, "load_models_gpu", lambda *args, **kwargs: None)
     monkeypatch.setattr(nodes, "_denoise", fake_denoise)
     pipe = {"mode": "turbo", "weights": "bf16", "dit": SimpleNamespace(model=None), "decoder": SimpleNamespace(model=LQDecoder()),
-            "prompt": torch.zeros(1, 4096), "dtype": torch.bfloat16}
+            "prompt": torch.zeros(1, 4096), "dtype": torch.bfloat16, "decoder_dtype": torch.float32}
     images = torch.rand(23, 8, 8, 3)
     out = nodes.FlashVSRPlusUpscale.execute(pipe, images, 1.0, compression, False, 1, False, 128, 24, vae_tiled, 32, 8).result[0]
     assert out.shape == images.shape
@@ -127,7 +127,7 @@ def test_vae_mask_matches_tile_overlap(nodes, monkeypatch):
     monkeypatch.setattr(nodes, "_denoise", fake_denoise)
     monkeypatch.setattr(nodes, "create_feather_mask", record_mask)
     pipe = {"mode": "turbo", "weights": "bf16", "dit": SimpleNamespace(model=None), "decoder": SimpleNamespace(model=LQDecoder()),
-            "prompt": torch.zeros(1, 4096), "dtype": torch.bfloat16}
+            "prompt": torch.zeros(1, 4096), "dtype": torch.bfloat16, "decoder_dtype": torch.float32}
     images = torch.rand(5, 64, 64, 3)
     # scale 1.5: 64 px tiles -> 12 latents, overlap 24 px -> 36 output px -> 4 latents = 32 px
     out = nodes.FlashVSRPlusUpscale.execute(pipe, images, 1.5, "4", False, 1, False, 128, 24, True, 64, 24).result[0]
@@ -151,7 +151,7 @@ def test_padding_latents_are_not_decoded(nodes, monkeypatch, frames, compression
     monkeypatch.setattr(comfy.model_management, "load_models_gpu", lambda *args, **kwargs: None)
     monkeypatch.setattr(nodes, "_denoise", fake_denoise)
     pipe = {"mode": "turbo", "weights": "bf16", "dit": SimpleNamespace(model=None), "decoder": SimpleNamespace(model=CountingDecoder()),
-            "prompt": torch.zeros(1, 4096), "dtype": torch.bfloat16}
+            "prompt": torch.zeros(1, 4096), "dtype": torch.bfloat16, "decoder_dtype": torch.float32}
     images = torch.rand(frames, 8, 8, 3)
     out = nodes.FlashVSRPlusUpscale.execute(pipe, images, 1.0, compression, False, 1).result[0]
     assert sum(decoded) == latents

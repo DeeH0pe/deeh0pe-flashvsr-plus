@@ -228,7 +228,7 @@ def _denoise(dit_patcher, lq, timeline, noise, prompt, cache_text_context, step,
 
 
 def _decode(decoder, latents, lq, timeline, repeat, device, dtype):
-    """Decode in 4-latent chunks that share the decoder's temporal memory, yields the first output frame index and the [-1, 1] output frames of each chunk.
+    """Decode in 4-latent chunks that share the decoder's temporal memory, yields the first output frame index and the output frames of each chunk, about [0, 1].
     Output frame f > 0 merges the repeated model frames 1 + (f - 1) * repeat ... f * repeat, chunks never split such a group."""
     mem = [None] * len(decoder.decoder)
     for start in range(0, latents.shape[2], CHUNK_LATENTS):
@@ -238,7 +238,7 @@ def _decode(decoder, latents, lq, timeline, repeat, device, dtype):
         frame_stop = stop * TEMPORAL_DOWNSAMPLE - 3
         comfy.model_management.throw_exception_if_processing_interrupted()
         out = decoder(latents[:, :, start:stop].to(device, dtype), lq[:, :, timeline[frame_start:frame_stop]].to(device, dtype), mem)
-        out = out.float().mul_(2).sub_(1)
+        out = out.float()
         if start == 0:
             out = torch.cat([out[:, :, :1], merge_frames(out[:, :, 1:], repeat)], dim=2)
         else:
@@ -386,8 +386,11 @@ class FlashVSRPlusUpscale(io.ComfyNode):
                     continue
                 tile_mask = (mask / weight[region])[:tile_h, :tile_w].to(device)
                 for start, chunk in _decode(pipe["decoder"].model, latents[..., y1:y2, x1:x2], lq[..., region[0], region[1]], timeline, repeat, device, decoder_dtype):
-                    chunk = chunk[0, :, :frames - start, :tile_h, :tile_w] * tile_mask
-                    target[start:start + chunk.shape[1]] += chunk.movedim(0, -1).to(out.device)
+                    chunk = chunk[0, :, :frames - start, :tile_h, :tile_w]
+                    if len(vae_tiles) == 1:
+                        target[start:start + chunk.shape[1]] = chunk.movedim(0, -1)
+                    else:
+                        target[start:start + chunk.shape[1]] += (chunk * tile_mask).movedim(0, -1).to(out.device)
                     del chunk
         finally:
             torch.backends.cudnn.enabled = cudnn_enabled
@@ -395,9 +398,11 @@ class FlashVSRPlusUpscale(io.ComfyNode):
 
         if color_correction:
             for i in range(frames):
-                reference = _upscale(images[i:i + 1].to(device), out_h, out_w, 0, 0)
+                reference = _upscale(images[i:i + 1].to(device), out_h, out_w, 0, 0).add_(1.0).mul_(0.5)
                 out[i:i + 1] = wavelet_color_correction(out[i:i + 1].to(device).movedim(-1, 0).unsqueeze(0), reference)[0].movedim(0, -1)
-        return io.NodeOutput(out.add_(1.0).mul_(0.5).clamp_(0.0, 1.0))
+        else:
+            out.clamp_(0.0, 1.0)
+        return io.NodeOutput(out)
 
 
 def _tiling_info(enabled, tiles, down, overlap):

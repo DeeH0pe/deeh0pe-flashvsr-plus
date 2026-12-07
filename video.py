@@ -24,11 +24,12 @@ def _low_frequency(x, levels):
 
 
 def wavelet_color_correction(generated, reference, levels=5, chunk=16):
-    """Replaces the low frequencies of generated [B,3,F,H,W] with those of reference."""
+    """Replaces the low frequencies of generated [B,3,F,H,W] in [0, 1] with those of reference."""
     out = torch.empty_like(generated)
     for start in range(0, generated.shape[2], chunk):
         content = generated[:, :, start:start + chunk].transpose(1, 2).flatten(0, 1).float()
         style = reference[:, :, start:start + chunk].to(generated.device, torch.float32).transpose(1, 2).flatten(0, 1)
-        corrected = (content - _low_frequency(content, levels) + _low_frequency(style, levels)).clamp_(-1.0, 1.0)
+        # the low-pass is linear, so one pass over the difference is enough
+        corrected = _low_frequency(style - content, levels).add_(content).clamp_(0.0, 1.0)
         out[:, :, start:start + chunk] = corrected.unflatten(0, (generated.shape[0], -1)).transpose(1, 2)
     return out

@@ -2,14 +2,16 @@
 
 # FlashVSR+ for ComfyUI
 
-An independent ComfyUI integration for [FlashVSR+](https://github.com/OpenImagingLab/FlashVSR_Plus) with inference optimizations for AMD ROCm.
+Upscale videos in ComfyUI with [FlashVSR+](https://github.com/OpenImagingLab/FlashVSR_Plus), tuned for AMD GPUs with ROCm on Windows and tested on an RX 9070 XT.
+
+It includes a Triton sparse attention kernel with RDNA4 tuning, and ComfyUI handles model loading and offloading, so it shares VRAM with the rest of your workflow.
 
 > This repository is a modified, independently maintained fork of [FlashVSR+](https://github.com/OpenImagingLab/FlashVSR_Plus), originally developed by OpenImagingLab. It retains and adapts portions of the upstream implementation and model architecture for ComfyUI, alongside new integration code and additional inference optimizations, including AMD ROCm optimizations. The upstream source code is licensed under Apache-2.0. This project is not affiliated with, maintained by, or endorsed by OpenImagingLab or the original FlashVSR+ authors. Original code, research, and pretrained assets are credited to their respective authors and remain subject to their applicable licenses and terms.
 
 ## Highlights
 
-- ComfyUI model management, including DynamicVRAM.
 - Tuned for AMD ROCm on Windows.
+- ComfyUI model management, including DynamicVRAM.
 - Triton sparse attention kernel, with ComfyUI attention as fallback.
 - Spatial tiling, set separately for the DiT and the decoder.
 - Optional int8 DiT weights.

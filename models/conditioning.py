@@ -27,7 +27,12 @@ def causal_conv(conv, x, cache):
     # 2 frames of causal time padding: the previous chunk's last 2 inputs, or the first frame replicated
     if cache is not None:
         x = torch.cat([cache, x], dim=2)
-    return conv(F.pad(x, (1, 1, 1, 1, 0 if cache is not None else 2, 0), mode="replicate"))
+    x = F.pad(x, (1, 1, 1, 1, 0 if cache is not None else 2, 0), mode="replicate")
+    # one conv2d per output frame with the 4 input frames as channels: less VRAM than conv3d and MIOpen has Winograd for it
+    taps, stride = conv.kernel_size[0], conv.stride[0]
+    with comfy.ops.CastBiasWeightContext(conv, x, offloadable=True) as (weight, bias):
+        weight = weight.flatten(1, 2)
+        return torch.stack([F.conv2d(x[:, :, i:i + taps].flatten(1, 2), weight, bias) for i in range(0, x.shape[2] - taps + 1, stride)], dim=2)
 
 
 class LQProjection(nn.Module):

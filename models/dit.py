@@ -14,7 +14,7 @@ class FlashVSRDiT(nn.Module):
     """Wan 2.1 1.3B DiT with FlashVSR 1.1 stream sparse attention and LQ projection."""
 
     def __init__(self, turbo, use_triton, dim=1536, ffn_dim=8960, freq_dim=256, text_dim=4096, in_channels=16, out_channels=16, num_heads=12, num_layers=30, eps=1e-6,
-                 dtype=None, device=None, operations=None):
+                 dtype=None, lq_dtype=None, device=None, operations=None):
         super().__init__()
         self.dim = dim
         self.freq_dim = freq_dim
@@ -38,7 +38,7 @@ class FlashVSRDiT(nn.Module):
             blocks.append(DiTBlock(dim, num_heads, ffn_dim, 3 if sliding else 11, 1 if sliding else 3, use_triton, eps, dtype=dtype, device=device, operations=operations))
         self.blocks = nn.ModuleList(blocks)
         self.head = OutputHead(dim, out_channels * 4, eps, dtype=dtype, device=device, operations=operations)
-        self.LQ_proj_in = LQProjection(output_dim=dim, dtype=dtype, device=device, operations=operations)
+        self.LQ_proj_in = LQProjection(output_dim=dim, dtype=lq_dtype, device=device, operations=operations)
 
     def context_kv(self, context):
         embedded = self.text_embedding(context)
@@ -56,7 +56,7 @@ class FlashVSRDiT(nn.Module):
         for i, block in enumerate(self.blocks):
             comfy.model_prefetch.prefetch_queue_pop(queue, x.device, block, x.dtype)
             if i < len(layer_conditions):
-                x = x + layer_conditions[i]
+                x = x + layer_conditions[i].to(x.dtype)
             x = block(x, context_kv[i], time_modulation, freqs, token_shape, caches[i], topk, write_cache)
         comfy.model_prefetch.prefetch_queue_pop(queue, x.device, None)
         x = self.head(x, time_embedding)

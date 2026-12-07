@@ -136,7 +136,9 @@ class FlashVSRPlusLoader(io.ComfyNode):
             operations = comfy.ops.mixed_precision_ops({"mixed_ops": True}, dtype, disabled=comfy.ops.get_disabled_quant_formats(load_device))
         else:
             operations = comfy.ops.pick_operations(dtype, dtype, load_device=load_device)
-        dit = FlashVSRDiT(mode == "turbo", use_triton, dtype=dtype, operations=operations)
+        # fp16 keeps 3 more bits of the LQ frames than bf16, and MIOpen has Winograd convolutions for it but not for bf16
+        lq_dtype = torch.float16 if comfy.model_management.should_use_fp16(load_device) else dtype
+        dit = FlashVSRDiT(mode == "turbo", use_triton, dtype=dtype, lq_dtype=lq_dtype, operations=operations)
         sd = _load_state_dict(dit_path, int8)
         sd.update({"LQ_proj_in." + k: v for k, v in comfy.utils.load_torch_file(lq_path).items()})
         dit_patcher = _patcher(dit, sd, load_device, offload_device, os.path.basename(dit_path))
@@ -149,7 +151,7 @@ class FlashVSRPlusLoader(io.ComfyNode):
 
         prompt = torch.load(os.path.join(PACKAGE_ROOT, "prompt_tensor", "posi_prompt.pth"), map_location="cpu", weights_only=True).squeeze(0)
         logging.info(f"FlashVSR+: {mode} ({weights}), {'Triton' if use_triton else 'ComfyUI'} sparse attention")
-        return io.NodeOutput({"mode": mode, "weights": weights, "dit": dit_patcher, "decoder": decoder_patcher, "prompt": prompt, "dtype": dtype, "decoder_dtype": decoder_dtype})
+        return io.NodeOutput({"mode": mode, "weights": weights, "dit": dit_patcher, "decoder": decoder_patcher, "prompt": prompt, "dtype": dtype, "lq_dtype": lq_dtype, "decoder_dtype": decoder_dtype})
 
 
 def _upscale(images, out_h, out_w, pad_h, pad_w):
@@ -206,12 +208,12 @@ def _denoise(dit_patcher, lq, timeline, noise, prompt, cache_text_context, step,
     context = prompt.to(device, dtype).expand(batch, -1, -1)
     context_kv = dit.context_kv(context) if cache_text_context else None
     lq_state = [None, None]
-    dit.LQ_proj_in.stream_forward(lq[:, :, timeline[:1]].to(device, dtype), lq_state)
+    dit.LQ_proj_in.stream_forward(lq[:, :, timeline[:1]].to(device), lq_state)
     caches = _kv_caches(dit_patcher, batch, lq.shape[-2], lq.shape[-1], device, dtype)
     out = []
     try:
         for i in range(chunks):
-            conditions = dit.LQ_proj_in.stream_forward(lq[:, :, timeline[1 + i * CHUNK_FRAMES:1 + (i + 1) * CHUNK_FRAMES]].to(device, dtype), lq_state)
+            conditions = dit.LQ_proj_in.stream_forward(lq[:, :, timeline[1 + i * CHUNK_FRAMES:1 + (i + 1) * CHUNK_FRAMES]].to(device), lq_state)
             x = noise[:, :, i * CHUNK_LATENTS:(i + 1) * CHUNK_LATENTS].to(device, dtype)
             prediction = dit.forward_stream(x, timestep, context_kv if cache_text_context else dit.context_kv(context), conditions, i, caches, topk,
                                             write_cache=i < chunks - 1, prefetch=dit_patcher.is_dynamic())
@@ -292,7 +294,7 @@ class FlashVSRPlusUpscale(io.ComfyNode):
         frames, height, width = images.shape[:3]
         out_h, out_w = round(height * scale), round(width * scale)
         device = comfy.model_management.get_torch_device()
-        dtype, decoder_dtype = pipe["dtype"], pipe["decoder_dtype"]
+        dtype, lq_dtype, decoder_dtype = pipe["dtype"], pipe["lq_dtype"], pipe["decoder_dtype"]
         down = SPATIAL_DOWNSAMPLE
 
         pad_h, pad_w = -out_h % INPUT_MULTIPLE, -out_w % INPUT_MULTIPLE
@@ -310,7 +312,7 @@ class FlashVSRPlusUpscale(io.ComfyNode):
         dit_memory = _dit_memory(tile_h * down, tile_w * down)
         cache_memory = _cache_memory(CACHE_WINDOWS[pipe["mode"]], tile_h * down, tile_w * down, 1536, dtype)
         # RAM left for the K/V cache after the LQ frames
-        cache_ram = max(0, _cache_ram(device) - 3 * frames * lat_h * lat_w * down * down * dtype.itemsize)
+        cache_ram = max(0, _cache_ram(device) - 3 * frames * lat_h * lat_w * down * down * lq_dtype.itemsize)
         # the DiT weights are only offloaded for the part of the cache that does not fit in RAM
         min_cache_memory = max(0, cache_memory - cache_ram)
         if cache_ram > 0 and _weight_memory(pipe["dit"].model, dtype) + dit_memory + cache_memory > comfy.model_management.get_total_memory(device) - comfy.model_management.extra_reserved_memory():
@@ -319,10 +321,10 @@ class FlashVSRPlusUpscale(io.ComfyNode):
         with comfy.model_prefetch.pause_malloc_graph():
             comfy.model_management.load_models_gpu([pipe["dit"]], memory_required=max(dit_memory + cache_memory, frame_memory),
                                                    minimum_memory_required=max(dit_memory + min_cache_memory, frame_memory))
-        # the LQ frames are kept once in the model dtype, chunks are gathered through timeline
-        lq = torch.empty(1, 3, frames, out_h + pad_h, out_w + pad_w, dtype=dtype)
+        # the LQ frames are kept once in the LQ projection dtype, chunks are gathered through timeline
+        lq = torch.empty(1, 3, frames, out_h + pad_h, out_w + pad_w, dtype=lq_dtype)
         for i in range(frames):
-            lq[:, :, i:i + 1] = _upscale(images[i:i + 1].to(device), out_h, out_w, pad_h, pad_w).to(dtype)
+            lq[:, :, i:i + 1] = _upscale(images[i:i + 1].to(device), out_h, out_w, pad_h, pad_w).to(lq_dtype)
         vae_tiles = _latent_tiles(lat_h, lat_w, vae_tile_size * scale / down, vae_overlap) if vae_tiled else [(0, 0, lat_w, lat_h)]
 
         logging.info(f"FlashVSR+: {pipe['mode']} ({pipe['weights']}), {frames} frames {width}x{height} -> {out_w}x{out_h} (x{scale:g}), "

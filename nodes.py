@@ -2,7 +2,6 @@ import logging
 import math
 import os
 
-import psutil
 import torch
 import torch.nn.functional as F
 
@@ -10,8 +9,10 @@ import comfy.model_management
 import comfy.model_patcher
 import comfy.model_prefetch
 import comfy.ops
+import comfy.system_memory
 import comfy.utils
 import folder_paths
+from comfy.quant_ops import QuantizedTensor
 from comfy_api.latest import ComfyExtension, io
 from huggingface_hub import hf_hub_download
 
@@ -167,14 +168,22 @@ def _cache_ram(device):
     """RAM the K/V cache may use."""
     if comfy.model_management.is_device_cpu(device) or comfy.model_management.is_device_mps(device):
         return 0
-    ram = psutil.virtual_memory()
-    return max(0, ram.available - ram.total * (1 - CACHE_RAM_LIMIT))
+    return max(0, comfy.system_memory.virtual_memory_available() - comfy.system_memory.virtual_memory_total() * (1 - CACHE_RAM_LIMIT))
 
 
-def _kv_caches(dit, batch, height, width, device, dtype):
+def _weight_memory(dit, dtype):
+    """VRAM of the DiT weights. DynamicVRAM keeps them in the checkpoint dtype until they are used, so the model size is not the VRAM size."""
+    return sum(p.nbytes if isinstance(p, QuantizedTensor) else p.numel() * dtype.itemsize for p in dit.parameters())
+
+
+def _kv_caches(dit_patcher, batch, height, width, device, dtype):
     """One cache per block. If they do not all fit in VRAM, as many as the RAM limit allows are kept in RAM."""
+    dit = dit_patcher.model
     sizes = [batch * _cache_memory(block.self_attn.cache_windows, height, width, dit.dim, dtype) for block in dit.blocks]
-    free = comfy.model_management.get_free_memory(device) - comfy.model_management.extra_reserved_memory()
+    free = dit_patcher.get_free_memory(device) - comfy.model_management.extra_reserved_memory()
+    if dit_patcher.is_dynamic():
+        # the free memory includes the space of the DiT weights, loaded or not
+        free -= _weight_memory(dit, dtype)
     ram = 0 if batch * _dit_memory(height, width) + sum(sizes) <= free else _cache_ram(device)
     caches = []
     for size in sizes:
@@ -198,7 +207,7 @@ def _denoise(dit_patcher, lq, timeline, noise, prompt, cache_text_context, step,
     context_kv = dit.context_kv(context) if cache_text_context else None
     lq_state = [None, None]
     dit.LQ_proj_in.stream_forward(lq[:, :, timeline[:1]].to(device, dtype), lq_state)
-    caches = _kv_caches(dit, batch, lq.shape[-2], lq.shape[-1], device, dtype)
+    caches = _kv_caches(dit_patcher, batch, lq.shape[-2], lq.shape[-1], device, dtype)
     out = []
     try:
         for i in range(chunks):
@@ -302,10 +311,14 @@ class FlashVSRPlusUpscale(io.ComfyNode):
         cache_memory = _cache_memory(CACHE_WINDOWS[pipe["mode"]], tile_h * down, tile_w * down, 1536, dtype)
         # RAM left for the K/V cache after the LQ frames
         cache_ram = max(0, _cache_ram(device) - 3 * frames * lat_h * lat_w * down * down * dtype.itemsize)
-        if cache_ram > 0 and pipe["dit"].model_size() + dit_memory + cache_memory > comfy.model_management.get_total_memory(device) - comfy.model_management.extra_reserved_memory():
-            cache_memory = max(0, cache_memory - cache_ram)
+        # the DiT weights are only offloaded for the part of the cache that does not fit in RAM
+        min_cache_memory = max(0, cache_memory - cache_ram)
+        if cache_ram > 0 and _weight_memory(pipe["dit"].model, dtype) + dit_memory + cache_memory > comfy.model_management.get_total_memory(device) - comfy.model_management.extra_reserved_memory():
+            cache_memory = min_cache_memory
+        frame_memory = _frame_memory(lat_h * down, lat_w * down)
         with comfy.model_prefetch.pause_malloc_graph():
-            comfy.model_management.load_models_gpu([pipe["dit"]], memory_required=max(dit_memory + cache_memory, _frame_memory(lat_h * down, lat_w * down)))
+            comfy.model_management.load_models_gpu([pipe["dit"]], memory_required=max(dit_memory + cache_memory, frame_memory),
+                                                   minimum_memory_required=max(dit_memory + min_cache_memory, frame_memory))
         # the LQ frames are kept once in the model dtype, chunks are gathered through timeline
         lq = torch.empty(1, 3, frames, out_h + pad_h, out_w + pad_w, dtype=dtype)
         for i in range(frames):

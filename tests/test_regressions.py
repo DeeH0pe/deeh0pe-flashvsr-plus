@@ -10,6 +10,7 @@ import torch
 
 import comfy.model_management
 import comfy.ops
+import comfy.system_memory
 
 
 class Built(Exception):
@@ -192,7 +193,7 @@ def test_decoder_memory_covers_dtype(nodes, monkeypatch, decoder_dtype, measured
         return torch.zeros(noise.shape, dtype=dtype)
 
     monkeypatch.setattr(comfy.model_management, "get_torch_device", lambda: torch.device("cpu"))
-    monkeypatch.setattr(comfy.model_management, "load_models_gpu", lambda models, memory_required: required.append(memory_required))
+    monkeypatch.setattr(comfy.model_management, "load_models_gpu", lambda models, memory_required, **kwargs: required.append(memory_required))
     monkeypatch.setattr(nodes, "_denoise", fake_denoise)
     pipe = {"mode": "turbo", "weights": "bf16", "dit": SimpleNamespace(model=None), "decoder": SimpleNamespace(model=LQDecoder()),
             "prompt": torch.zeros(1, 4096), "dtype": torch.bfloat16, "decoder_dtype": decoder_dtype}
@@ -208,17 +209,24 @@ class NoLQProjection(torch.nn.Module):
         return []
 
 
-def denoise_tiny(nodes, monkeypatch, device, turbo=False, chunks=4, step=lambda: None):
-    """_denoise with a small random DiT on a 256x256 clip."""
+def dit_weights(size):
+    """Placeholder for bf16 weights of that size, which DynamicVRAM keeps in the float32 of the checkpoint."""
+    return torch.nn.Parameter(torch.empty(size // 2, dtype=torch.float32, device="meta"))
+
+
+def denoise_tiny(nodes, monkeypatch, device, turbo=False, chunks=4, step=lambda: None, dtype=torch.float32, dynamic=False, weights=None, evictable=0):
+    """_denoise with a small random DiT on a 256x256 clip. weights is a placeholder for more weights and evictable the VRAM that DynamicVRAM can free."""
     monkeypatch.setattr(sys.modules["flashvsr_plus.models.dit"], "LQProjection", NoLQProjection)
     dit = nodes.FlashVSRDiT(turbo, False, dim=48, ffn_dim=96, text_dim=32, num_heads=4, num_layers=3, dtype=torch.float32, operations=comfy.ops.disable_weight_init)
     generator = torch.Generator().manual_seed(0)
     dit.load_state_dict({k: torch.randn(v.shape, generator=generator) * 0.1 for k, v in dit.state_dict().items()})
-    patcher = SimpleNamespace(model=dit.to(device), is_dynamic=lambda: False)
+    dit.to(device, dtype).register_parameter("placeholder", weights)
+    patcher = SimpleNamespace(model=dit, is_dynamic=lambda: dynamic, model_size=lambda: comfy.model_management.module_size(dit),
+                              get_free_memory=lambda device: comfy.model_management.get_free_memory(device) + evictable)
     frames = 1 + chunks * nodes.CHUNK_FRAMES
     noise = torch.randn(1, 16, chunks * nodes.CHUNK_LATENTS, 32, 32, generator=generator)
     with torch.inference_mode():
-        return nodes._denoise(patcher, torch.zeros(1, 3, 1, 256, 256), [0] * frames, noise, torch.randn(1, 8, 32, generator=generator), True, step, device, torch.float32)
+        return nodes._denoise(patcher, torch.zeros(1, 3, 1, 256, 256), [0] * frames, noise, torch.randn(1, 8, 32, generator=generator), True, step, device, dtype)
 
 
 # K and V of one temporal window (2 latent frames) of the tiny DiT in float32
@@ -238,7 +246,7 @@ def test_kv_cache_leaves_full_vram(nodes, monkeypatch):
 def test_dit_memory_fits_16gb_card(nodes, monkeypatch):
     required = []
 
-    def load_models_gpu(models, memory_required):
+    def load_models_gpu(models, memory_required, **kwargs):
         required.append(memory_required)
         raise Built
 
@@ -248,7 +256,7 @@ def test_dit_memory_fits_16gb_card(nodes, monkeypatch):
     monkeypatch.setattr(comfy.model_management, "extra_reserved_memory", lambda: 0)
     monkeypatch.setattr(comfy.model_management, "load_models_gpu", load_models_gpu)
     monkeypatch.setattr(psutil, "virtual_memory", lambda: SimpleNamespace(total=64 << 30, available=50 << 30))
-    pipe = {"mode": "base", "weights": "bf16", "dit": SimpleNamespace(model=None, model_size=lambda: weights), "dtype": torch.bfloat16, "decoder_dtype": torch.float16}
+    pipe = {"mode": "base", "weights": "bf16", "dit": SimpleNamespace(model=torch.nn.ParameterList([dit_weights(weights)])), "dtype": torch.bfloat16, "decoder_dtype": torch.float16}
     with pytest.raises(Built):
         nodes.FlashVSRPlusUpscale.execute(pipe, torch.rand(1, 240, 518, 3), 4.0, "4", False, 1, vae_tiled=True)
     assert required[0] + weights < 16 << 30
@@ -325,3 +333,42 @@ def test_cache_windows_match_model(nodes, monkeypatch):
         dit = nodes.FlashVSRDiT(mode == "turbo", False, dtype=torch.bfloat16, device="meta", operations=comfy.ops.disable_weight_init)
         assert sum(block.self_attn.cache_windows for block in dit.blocks) == nodes.CACHE_WINDOWS[mode]
         assert dit.dim == 1536
+
+
+# the weights of a dynamic model are loaded during the first chunk, and evictable weights count as used VRAM
+@pytest.mark.parametrize("free, evictable, offload", [(3 << 30, 0, True), (0, 3 << 30, True), (5 << 30, 0, False), (0, 5 << 30, False)])
+def test_kv_cache_dynamic_vram(nodes, monkeypatch, cache_in_ram, free, evictable, offload):
+    caches = record_caches(nodes, monkeypatch)
+    monkeypatch.setattr(comfy.model_management, "get_free_memory", lambda *args, **kwargs: free)
+    monkeypatch.setattr(comfy.model_management, "extra_reserved_memory", lambda: 0)
+    denoise_tiny(nodes, monkeypatch, torch.device("cpu"), chunks=2, dtype=torch.bfloat16, dynamic=True, weights=dit_weights(3 << 30), evictable=evictable)
+    assert [cache.offload for cache in caches] == [offload] * 3
+
+
+def test_kv_cache_ram_container_limit(nodes, monkeypatch):
+    monkeypatch.setattr(psutil, "virtual_memory", lambda: SimpleNamespace(total=64 << 30, available=50 << 30))
+    monkeypatch.setattr(comfy.system_memory, "_limited", lambda host_total: [(16 << 30, "container")])
+    monkeypatch.setattr(comfy.system_memory, "_working_set_in", lambda directory: 6 << 30)
+    # 60% of 16 GiB is 9.6 GiB
+    assert nodes._cache_ram(torch.device("cuda")) == pytest.approx(3.6 * (1 << 30))
+
+
+def test_dit_weights_stay_loaded_for_cache(nodes, monkeypatch):
+    requests = []
+
+    def load_models_gpu(models, memory_required=0, minimum_memory_required=None):
+        requests.append((memory_required, memory_required if minimum_memory_required is None else minimum_memory_required))
+        raise Built
+
+    monkeypatch.setattr(comfy.model_management, "get_torch_device", lambda: torch.device("cuda"))
+    monkeypatch.setattr(comfy.model_management, "get_total_memory", lambda *args, **kwargs: 17 << 30)
+    monkeypatch.setattr(comfy.model_management, "extra_reserved_memory", lambda: 0)
+    monkeypatch.setattr(comfy.model_management, "load_models_gpu", load_models_gpu)
+    pipe = {"mode": "base", "weights": "bf16", "dit": SimpleNamespace(model=torch.nn.ParameterList([dit_weights(3256 << 20)])), "dtype": torch.bfloat16, "decoder_dtype": torch.float16}
+    working_set = nodes._dit_memory(1024, 2176)
+    cache = nodes._cache_memory(90, 1024, 2176, 1536, torch.bfloat16)
+    for available, minimum in ((50 << 30, working_set), (20 << 30, working_set + cache)):
+        monkeypatch.setattr(psutil, "virtual_memory", lambda: SimpleNamespace(total=64 << 30, available=available))
+        with pytest.raises(Built):
+            nodes.FlashVSRPlusUpscale.execute(pipe, torch.rand(1, 240, 518, 3), 4.0, "4", False, 1)
+        assert requests[-1] == (working_set + cache, minimum)

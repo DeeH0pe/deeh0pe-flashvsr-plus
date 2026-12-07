@@ -41,12 +41,21 @@ class TinyDecoder(nn.Module):
         first = all(m is None for m in mem)
         x = torch.cat([pixel_unshuffle_cond(cond), latents.transpose(1, 2)], dim=2)
         x = self.decoder[:self.head](x.flatten(0, 1)).unflatten(0, x.shape[:2])
-        out = []
+        out, groups = [], 0
         work = deque((xt, self.head) for xt in x.unbind(1))
         while work:
             xt, i = work.popleft()
             if i == self.tail:
-                out.extend(self.decoder[self.tail:](xt).unflatten(0, (xt.shape[0], -1)).unbind(1))
+                groups += 1
+                # the first 2 frames of a clip are dropped below, only their temporal memory is needed
+                if first and groups == 1:
+                    continue
+                # the 1x1 TGrow runs before the upsampling, so its convolution runs on a quarter of the pixels
+                upsample, grow, *rest = self.decoder[self.tail:]
+                batch, xt = xt.shape[0], grow(xt)
+                for block in (upsample, *rest):
+                    xt = block(xt)
+                out.extend(xt.unflatten(0, (batch, -1)).unbind(1))
                 continue
             block = self.decoder[i]
             if isinstance(block, MemBlock):
@@ -54,12 +63,13 @@ class TinyDecoder(nn.Module):
                 # MemBlock inputs are fresh tensors that no later block writes to, so no copy is needed
                 mem[i] = xt
                 work.appendleft((block(xt, past), i + 1))
-            elif isinstance(block, TGrow):
-                xt = block(xt).unflatten(0, (-1, block.stride))
-                for s in reversed(range(block.stride)):
-                    work.appendleft((xt[:, s], i + 1))
+            elif isinstance(block, nn.Upsample):
+                grow = self.decoder[i + 1]
+                xt = block(grow(xt)).unflatten(0, (-1, grow.stride))
+                for s in reversed(range(grow.stride)):
+                    work.appendleft((xt[:, s], i + 2))
             else:
                 work.appendleft((block(xt), i + 1))
         out = torch.stack(out, dim=2)
         # the first latent decodes to 4 frames, 3 of them belong to the repeated first LQ frame
-        return out[:, :, 3:] if first else out
+        return out[:, :, 1:] if first else out

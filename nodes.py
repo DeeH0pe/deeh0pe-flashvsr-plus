@@ -2,6 +2,7 @@ import logging
 import math
 import os
 
+import psutil
 import torch
 import torch.nn.functional as F
 
@@ -17,6 +18,7 @@ from huggingface_hub import hf_hub_download
 from .models.attention import stream_block_sparse_attention
 from .models.decoder import TinyDecoder
 from .models.dit import FlashVSRDiT
+from .models.kv_cache import BlockKVCache
 from .video import merge_frames, wavelet_color_correction
 
 MODELS_ROOT = os.path.join(folder_paths.models_dir, "FlashVSR_Plus")
@@ -33,6 +35,10 @@ LATENT_CHANNELS = 16
 # latent frames per stream chunk
 CHUNK_LATENTS = 4
 CHUNK_FRAMES = CHUNK_LATENTS * TEMPORAL_DOWNSAMPLE
+# the K/V cache may fill the system RAM up to this share, counting everything that is running
+CACHE_RAM_LIMIT = 0.6
+# temporal windows in the K/V cache, all 30 blocks
+CACHE_WINDOWS = {"turbo": 5 * 3 + 25, "base": 30 * 3}
 
 FlashVSRPipe = io.Custom("FLASHVSR_PLUS_PIPE")
 
@@ -152,6 +158,32 @@ def _upscale(images, out_h, out_w, pad_h, pad_w):
     return F.pad(video, (0, pad_w, 0, pad_h), mode="replicate").movedim(0, 1).unsqueeze(0)
 
 
+def _cache_memory(temporal_windows, height, width, dim, dtype):
+    # K and V of 2 latent frames per temporal window, one token per 16x16 output pixels
+    return temporal_windows * 4 * (height // 16) * (width // 16) * dim * dtype.itemsize
+
+
+def _cache_ram(device):
+    """RAM the K/V cache may use."""
+    if comfy.model_management.is_device_cpu(device) or comfy.model_management.is_device_mps(device):
+        return 0
+    ram = psutil.virtual_memory()
+    return max(0, ram.available - ram.total * (1 - CACHE_RAM_LIMIT))
+
+
+def _kv_caches(dit, batch, height, width, device, dtype):
+    """One cache per block. If they do not all fit in VRAM, as many as the RAM limit allows are kept in RAM."""
+    sizes = [batch * _cache_memory(block.self_attn.cache_windows, height, width, dit.dim, dtype) for block in dit.blocks]
+    free = comfy.model_management.get_free_memory(device) - comfy.model_management.extra_reserved_memory()
+    ram = 0 if batch * _dit_memory(height, width) + sum(sizes) <= free else _cache_ram(device)
+    caches = []
+    for size in sizes:
+        caches.append(BlockKVCache(offload=size <= ram))
+        if caches[-1].offload:
+            ram -= size
+    return caches
+
+
 def _denoise(dit_patcher, lq, timeline, noise, prompt, cache_text_context, step, device, dtype):
     """One-step stream denoise of one LQ tile, returns the latents on the CPU.
     timeline maps every model frame to its frame in lq."""
@@ -166,15 +198,21 @@ def _denoise(dit_patcher, lq, timeline, noise, prompt, cache_text_context, step,
     context_kv = dit.context_kv(context) if cache_text_context else None
     lq_state = [None, None]
     dit.LQ_proj_in.stream_forward(lq[:, :, timeline[:1]].to(device, dtype), lq_state)
-    caches = [None] * len(dit.blocks)
+    caches = _kv_caches(dit, batch, lq.shape[-2], lq.shape[-1], device, dtype)
     out = []
-    for i in range(chunks):
-        conditions = dit.LQ_proj_in.stream_forward(lq[:, :, timeline[1 + i * CHUNK_FRAMES:1 + (i + 1) * CHUNK_FRAMES]].to(device, dtype), lq_state)
-        x = noise[:, :, i * CHUNK_LATENTS:(i + 1) * CHUNK_LATENTS].to(device, dtype)
-        prediction = dit.forward_stream(x, timestep, context_kv if cache_text_context else dit.context_kv(context), conditions, i, caches, topk,
-                                        write_cache=i < chunks - 1, prefetch=dit_patcher.is_dynamic())
-        out.append((x - prediction).cpu())
-        step()
+    try:
+        for i in range(chunks):
+            conditions = dit.LQ_proj_in.stream_forward(lq[:, :, timeline[1 + i * CHUNK_FRAMES:1 + (i + 1) * CHUNK_FRAMES]].to(device, dtype), lq_state)
+            x = noise[:, :, i * CHUNK_LATENTS:(i + 1) * CHUNK_LATENTS].to(device, dtype)
+            prediction = dit.forward_stream(x, timestep, context_kv if cache_text_context else dit.context_kv(context), conditions, i, caches, topk,
+                                            write_cache=i < chunks - 1, prefetch=dit_patcher.is_dynamic())
+            out.append((x - prediction).cpu())
+            step()
+    finally:
+        # an interrupted chunk can still be copying to the pinned buffers
+        comfy.model_management.synchronize()
+        for cache in caches:
+            cache.release()
     return torch.cat(out, dim=2)
 
 
@@ -200,8 +238,8 @@ def _decode(decoder, latents, lq, timeline, repeat, device, dtype):
 
 
 def _dit_memory(height, width):
-    # measured on gfx1201, bytes per padded output pixel of one tile
-    return height * width * 7500
+    # measured on gfx1201 without the K/V cache, fixed part of the LQ projection and bytes per padded output pixel of one tile
+    return (450 << 20) + height * width * 1500
 
 
 def _decoder_memory(height, width, dtype):
@@ -260,8 +298,14 @@ class FlashVSRPlusUpscale(io.ComfyNode):
         # DiT tiles are on the 128 output pixel grid of the sparse attention windows
         dit_tiles = _latent_tiles(lat_h, lat_w, dit_tile_size * scale / down, dit_overlap, INPUT_MULTIPLE // down) if dit_tiled else [(0, 0, lat_w, lat_h)]
         tile_h, tile_w = dit_tiles[0][3] - dit_tiles[0][1], dit_tiles[0][2] - dit_tiles[0][0]
+        dit_memory = _dit_memory(tile_h * down, tile_w * down)
+        cache_memory = _cache_memory(CACHE_WINDOWS[pipe["mode"]], tile_h * down, tile_w * down, 1536, dtype)
+        # RAM left for the K/V cache after the LQ frames
+        cache_ram = max(0, _cache_ram(device) - 3 * frames * lat_h * lat_w * down * down * dtype.itemsize)
+        if cache_ram > 0 and pipe["dit"].model_size() + dit_memory + cache_memory > comfy.model_management.get_total_memory(device) - comfy.model_management.extra_reserved_memory():
+            cache_memory = max(0, cache_memory - cache_ram)
         with comfy.model_prefetch.pause_malloc_graph():
-            comfy.model_management.load_models_gpu([pipe["dit"]], memory_required=max(_dit_memory(tile_h * down, tile_w * down), _frame_memory(lat_h * down, lat_w * down)))
+            comfy.model_management.load_models_gpu([pipe["dit"]], memory_required=max(dit_memory + cache_memory, _frame_memory(lat_h * down, lat_w * down)))
         # the LQ frames are kept once in the model dtype, chunks are gathered through timeline
         lq = torch.empty(1, 3, frames, out_h + pad_h, out_w + pad_w, dtype=dtype)
         for i in range(frames):

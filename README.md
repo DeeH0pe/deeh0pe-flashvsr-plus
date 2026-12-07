@@ -26,6 +26,7 @@ It includes a Triton sparse attention kernel with RDNA4 tuning, and ComfyUI hand
 - ⚡ Info: the decoder convolutions use Winograd kernels on AMD, padding after the last frame is no longer decoded, and the upscale and color correction run on the GPU.
 - 💾 Info: about 40% less peak RAM for the video frames than in 1.0.2 at the same settings, so longer clips fit before RAM runs out. Runs with `temporal_compression` 1 or color correction needed the most extra RAM and now save about 75%.
 - 💾 Info: decoded chunks are blended straight into the output instead of being collected as a second full clip.
+- 💾 Info: large resolutions need less VRAM without `dit_tiled` and with identical output: if the DiT's temporal cache does not fit in VRAM, it is kept in RAM, as long as total RAM use stays below 60%. Such runs need more RAM.
 
 ### 1.0.2
 
@@ -117,6 +118,7 @@ An example workflow is in `example_workflow/`.
 ## Tips
 
 - Out of VRAM: enable `vae_tiled` first; 128/24 is a safe start.
+- The DiT's temporal cache moves to RAM by itself when VRAM is too small, up to 60% total RAM use. Close other programs if RAM is nearly full, otherwise part of the cache stays in VRAM.
 - Use `dit_tiled` only if it still runs out of VRAM. It lowers quality because the DiT processes each tile without seeing the rest of the frame. Use the largest `dit_tile_size` that fits.
 - All frames are held in memory, so split very long videos.
 

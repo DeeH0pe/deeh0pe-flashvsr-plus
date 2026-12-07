@@ -45,7 +45,7 @@ class FlashVSRDiT(nn.Module):
         return [block.cross_attn.context_kv(embedded) for block in self.blocks]
 
     def forward_stream(self, x, timestep, context_kv, layer_conditions, chunk_index, caches, topk, write_cache, prefetch):
-        """One 4-latent-frame stream chunk. caches holds one self-attention K/V cache per block and is updated in place."""
+        """One 4-latent-frame stream chunk. caches holds one BlockKVCache per block and is updated in place."""
         time_embedding = self.time_embedding(sinusoidal_embedding_1d(self.freq_dim, timestep).to(x.dtype))
         time_modulation = self.time_projection(time_embedding).unflatten(1, (6, self.dim))
         x = self.patch_embedding(x)
@@ -57,9 +57,7 @@ class FlashVSRDiT(nn.Module):
             comfy.model_prefetch.prefetch_queue_pop(queue, x.device, block, x.dtype)
             if i < len(layer_conditions):
                 x = x + layer_conditions[i]
-            cache, caches[i] = caches[i], None
-            x, caches[i] = block(x, context_kv[i], time_modulation, freqs, token_shape, cache, topk, write_cache)
-            del cache
+            x = block(x, context_kv[i], time_modulation, freqs, token_shape, caches[i], topk, write_cache)
         comfy.model_prefetch.prefetch_queue_pop(queue, x.device, None)
         x = self.head(x, time_embedding)
         frames, height, width = token_shape

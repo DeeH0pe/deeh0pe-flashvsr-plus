@@ -66,22 +66,27 @@ class StreamSelfAttention(nn.Module):
         k_windows = partition_heads(k, token_shape)
         v_windows = partition_heads(self._heads(self.v(x)), token_shape)
         del q, k
-        if cache is not None:
-            k_windows = torch.cat([cache[0], k_windows], dim=2)
-            v_windows = torch.cat([cache[1], v_windows], dim=2)
+        k_windows = cache.prepend(0, k_windows)
+        v_windows = cache.prepend(1, v_windows)
         grid_shape = tuple(size // window for size, window in zip(token_shape, WINDOW))
         block_mask = stream_block_mask(q_windows, k_windows, grid_shape, topk, self.local_range)
         if self.use_triton:
             out = stream_block_sparse_attention(q_windows, k_windows, v_windows, block_mask)
         else:
             out = self._comfy_block_sparse(q_windows, k_windows, v_windows, block_mask)
-        next_cache = None
         if write_cache:
-            # the next chunk sees the last cache_windows complete temporal windows; copy them so the full K/V can be freed
-            keep = min(self.cache_windows * grid_shape[1] * grid_shape[2], k_windows.shape[2])
-            next_cache = (k_windows[:, :, -keep:].clone(memory_format=torch.contiguous_format), v_windows[:, :, -keep:].clone(memory_format=torch.contiguous_format))
-        out = reverse_heads(out.reshape(q_windows.shape), token_shape)
-        return self.o(out.transpose(1, 2).reshape(x.shape[0], x.shape[1], self.dim)), next_cache
+            # the next chunk sees the last cache_windows complete temporal windows
+            max_blocks = self.cache_windows * grid_shape[1] * grid_shape[2]
+            cache.store(0, k_windows, max_blocks)
+            del k_windows
+            cache.store(1, v_windows, max_blocks)
+            del v_windows
+        else:
+            del k_windows, v_windows
+        out = out.reshape(q_windows.shape)
+        del q_windows
+        out = reverse_heads(out, token_shape)
+        return self.o(out.transpose(1, 2).reshape(x.shape[0], x.shape[1], self.dim))
 
 
 class CrossAttention(nn.Module):

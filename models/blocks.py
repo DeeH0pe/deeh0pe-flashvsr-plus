@@ -24,10 +24,9 @@ class DiTBlock(nn.Module):
 
     def forward(self, x, context_kv, time_modulation, freqs, token_shape, cache, topk, write_cache):
         shift_msa, scale_msa, gate_msa, shift_mlp, scale_mlp, gate_mlp = (comfy.ops.cast_to_input(self.modulation, time_modulation) + time_modulation).chunk(6, dim=1)
-        attn, next_cache = self.self_attn(modulated_norm(x, self.norm1, scale_msa, shift_msa), freqs, token_shape, cache, topk, write_cache)
-        x = x + gate_msa * attn
+        x = x + gate_msa * self.self_attn(modulated_norm(x, self.norm1, scale_msa, shift_msa), freqs, token_shape, cache, topk, write_cache)
         x = x + self.cross_attn(self.norm3(x), context_kv)
-        return x + gate_mlp * self.ffn(modulated_norm(x, self.norm2, scale_mlp, shift_mlp)), next_cache
+        return x + gate_mlp * self.ffn(modulated_norm(x, self.norm2, scale_mlp, shift_mlp))
 
 
 class OutputHead(nn.Module):

@@ -1,12 +1,15 @@
 import gc
 import json
 import os
+import sys
 from types import SimpleNamespace
 
+import psutil
 import pytest
 import torch
 
 import comfy.model_management
+import comfy.ops
 
 
 class Built(Exception):
@@ -195,3 +198,130 @@ def test_decoder_memory_covers_dtype(nodes, monkeypatch, decoder_dtype, measured
             "prompt": torch.zeros(1, 4096), "dtype": torch.bfloat16, "decoder_dtype": decoder_dtype}
     nodes.FlashVSRPlusUpscale.execute(pipe, torch.rand(1, 8, 8, 3), 1.0, "4", False, 1)
     assert required[-1] >= 128 * 128 * measured
+
+
+class NoLQProjection(torch.nn.Module):
+    def __init__(self, **kwargs):
+        super().__init__()
+
+    def stream_forward(self, video_clip, state):
+        return []
+
+
+def denoise_tiny(nodes, monkeypatch, device, turbo=False, chunks=4, step=lambda: None):
+    """_denoise with a small random DiT on a 256x256 clip."""
+    monkeypatch.setattr(sys.modules["flashvsr_plus.models.dit"], "LQProjection", NoLQProjection)
+    dit = nodes.FlashVSRDiT(turbo, False, dim=48, ffn_dim=96, text_dim=32, num_heads=4, num_layers=3, dtype=torch.float32, operations=comfy.ops.disable_weight_init)
+    generator = torch.Generator().manual_seed(0)
+    dit.load_state_dict({k: torch.randn(v.shape, generator=generator) * 0.1 for k, v in dit.state_dict().items()})
+    patcher = SimpleNamespace(model=dit.to(device), is_dynamic=lambda: False)
+    frames = 1 + chunks * nodes.CHUNK_FRAMES
+    noise = torch.randn(1, 16, chunks * nodes.CHUNK_LATENTS, 32, 32, generator=generator)
+    with torch.inference_mode():
+        return nodes._denoise(patcher, torch.zeros(1, 3, 1, 256, 256), [0] * frames, noise, torch.randn(1, 8, 32, generator=generator), True, step, device, torch.float32)
+
+
+# K and V of one temporal window (2 latent frames) of the tiny DiT in float32
+TINY_WINDOW_BYTES = 2 * 2 * 16 * 16 * 48 * 4
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="needs a GPU")
+def test_kv_cache_leaves_full_vram(nodes, monkeypatch):
+    device = torch.device("cuda")
+    allocated = []
+    monkeypatch.setattr(comfy.model_management, "get_free_memory", lambda *args, **kwargs: 0)
+    denoise_tiny(nodes, monkeypatch, device, step=lambda: allocated.append(torch.cuda.memory_allocated(device)))
+    # the last chunk writes no cache, so it shows what a run without cached K/V holds
+    assert max(allocated) - allocated[-1] < TINY_WINDOW_BYTES
+
+
+def test_dit_memory_fits_16gb_card(nodes, monkeypatch):
+    required = []
+
+    def load_models_gpu(models, memory_required):
+        required.append(memory_required)
+        raise Built
+
+    weights = 3256 << 20
+    monkeypatch.setattr(comfy.model_management, "get_torch_device", lambda: torch.device("cuda"))
+    monkeypatch.setattr(comfy.model_management, "get_total_memory", lambda *args, **kwargs: 16 << 30)
+    monkeypatch.setattr(comfy.model_management, "extra_reserved_memory", lambda: 0)
+    monkeypatch.setattr(comfy.model_management, "load_models_gpu", load_models_gpu)
+    monkeypatch.setattr(psutil, "virtual_memory", lambda: SimpleNamespace(total=64 << 30, available=50 << 30))
+    pipe = {"mode": "base", "weights": "bf16", "dit": SimpleNamespace(model=None, model_size=lambda: weights), "dtype": torch.bfloat16, "decoder_dtype": torch.float16}
+    with pytest.raises(Built):
+        nodes.FlashVSRPlusUpscale.execute(pipe, torch.rand(1, 240, 518, 3), 4.0, "4", False, 1, vae_tiled=True)
+    assert required[0] + weights < 16 << 30
+
+
+@pytest.fixture
+def cache_in_ram(nodes, monkeypatch):
+    """Offload on the CPU, the block caches get the returned number of bytes of RAM."""
+    ram = {"bytes": 1 << 40}
+    monkeypatch.setattr(comfy.model_management, "get_free_memory", lambda *args, **kwargs: 0)
+    monkeypatch.setattr(nodes, "_cache_ram", lambda device: ram["bytes"])
+    return ram
+
+
+def record_caches(nodes, monkeypatch):
+    caches = []
+    kv_caches = nodes._kv_caches
+    monkeypatch.setattr(nodes, "_kv_caches", lambda *args: caches.extend(kv_caches(*args)) or caches)
+    return caches
+
+
+@pytest.mark.parametrize("turbo", [False, True])
+def test_kv_cache_in_ram_keeps_latents(nodes, monkeypatch, cache_in_ram, turbo):
+    caches = record_caches(nodes, monkeypatch)
+    in_ram = denoise_tiny(nodes, monkeypatch, torch.device("cpu"), turbo)
+    assert [cache.offload for cache in caches] == [True] * 3
+    caches.clear()
+    cache_in_ram["bytes"] = 0
+    on_device = denoise_tiny(nodes, monkeypatch, torch.device("cpu"), turbo)
+    assert [cache.offload for cache in caches] == [False] * 3
+    assert torch.equal(in_ram, on_device)
+    # the cached windows have to reach the next chunk for this comparison to mean anything
+    monkeypatch.setattr(sys.modules["flashvsr_plus.models.kv_cache"].BlockKVCache, "prepend", lambda self, index, windows: windows)
+    assert not torch.equal(denoise_tiny(nodes, monkeypatch, torch.device("cpu"), turbo), on_device)
+
+
+def test_kv_cache_ram_limit(nodes, monkeypatch, cache_in_ram):
+    caches = record_caches(nodes, monkeypatch)
+    cache_in_ram["bytes"] = 0
+    on_device = denoise_tiny(nodes, monkeypatch, torch.device("cpu"))
+    caches.clear()
+    # room for two of the three blocks
+    cache_in_ram["bytes"] = 8 * TINY_WINDOW_BYTES
+    assert torch.equal(denoise_tiny(nodes, monkeypatch, torch.device("cpu")), on_device)
+    assert [cache.offload for cache in caches] == [True, True, False]
+
+
+def test_kv_cache_ram_share(nodes, monkeypatch):
+    # 60% of 64 GiB is 38.4 GiB
+    monkeypatch.setattr(psutil, "virtual_memory", lambda: SimpleNamespace(total=64 << 30, available=44 << 30))
+    assert nodes._cache_ram(torch.device("cuda")) == pytest.approx(18.4 * (1 << 30))
+    monkeypatch.setattr(psutil, "virtual_memory", lambda: SimpleNamespace(total=64 << 30, available=20 << 30))
+    assert nodes._cache_ram(torch.device("cuda")) == 0
+    assert nodes._cache_ram(torch.device("cpu")) == 0
+
+
+def test_kv_cache_unpinned_after_interrupt(nodes, monkeypatch, cache_in_ram):
+    pinned = []
+    monkeypatch.setattr(comfy.model_management, "pin_memory", lambda tensor, evict_active=True: pinned.append(tensor.data_ptr()) or True)
+    monkeypatch.setattr(comfy.model_management, "unpin_memory", lambda tensor: pinned.remove(tensor.data_ptr()))
+
+    def interrupt():
+        assert len(pinned) == 6
+        raise comfy.model_management.InterruptProcessingException
+
+    with pytest.raises(comfy.model_management.InterruptProcessingException):
+        denoise_tiny(nodes, monkeypatch, torch.device("cpu"), step=interrupt)
+    assert not pinned
+
+
+def test_cache_windows_match_model(nodes, monkeypatch):
+    monkeypatch.setattr(sys.modules["flashvsr_plus.models.dit"], "LQProjection", NoLQProjection)
+    for mode in nodes.MODES:
+        dit = nodes.FlashVSRDiT(mode == "turbo", False, dtype=torch.bfloat16, device="meta", operations=comfy.ops.disable_weight_init)
+        assert sum(block.self_attn.cache_windows for block in dit.blocks) == nodes.CACHE_WINDOWS[mode]
+        assert dit.dim == 1536

@@ -24,7 +24,7 @@ It includes a Triton sparse attention kernel with RDNA4 tuning, and ComfyUI hand
 - ✨ Update the Tiny Decoder to fp16: finer tone steps in bright areas, and ComfyUI's `--fp16-vae`, `--bf16-vae` and `--fp32-vae` flags now apply to it.
 - ⚡ Info: about 25% faster per run.
 - ⚡ Info: the decoder convolutions use Winograd kernels on AMD, padding after the last frame is no longer decoded, and the upscale and color correction run on the GPU.
-- 💾 Info: about 40% less peak system RAM, about 75% less with `temporal_compression` 1 or color correction, so longer clips fit before RAM runs out.
+- 💾 Info: about 40% less peak RAM for the video frames than in 1.0.2 at the same settings, so longer clips fit before RAM runs out. Runs with `temporal_compression` 1 or color correction needed the most extra RAM and now save about 75%.
 - 💾 Info: decoded chunks are blended straight into the output instead of being collected as a second full clip.
 
 ### 1.0.2

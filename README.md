@@ -1,3 +1,5 @@
+![FlashVSR+: video upscaling for ComfyUI](assets/banner.svg)
+
 # FlashVSR+ for ComfyUI
 
 An independent ComfyUI integration for [FlashVSR+](https://github.com/OpenImagingLab/FlashVSR_Plus) with inference optimizations for AMD ROCm.

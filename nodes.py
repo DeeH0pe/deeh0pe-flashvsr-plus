@@ -207,6 +207,11 @@ def _decoder_memory(height, width):
     return height * width * 2000
 
 
+def _frame_memory(height, width):
+    # measured on gfx1201, bytes per output pixel of the upscale and color correction of one frame
+    return height * width * 180
+
+
 class FlashVSRPlusUpscale(io.ComfyNode):
     @classmethod
     def define_schema(cls):
@@ -242,15 +247,11 @@ class FlashVSRPlusUpscale(io.ComfyNode):
         down = SPATIAL_DOWNSAMPLE
 
         pad_h, pad_w = -out_h % INPUT_MULTIPLE, -out_w % INPUT_MULTIPLE
-        # the LQ frames are kept once in the model dtype, chunks are gathered through timeline
-        lq = torch.empty(1, 3, frames, out_h + pad_h, out_w + pad_w, dtype=dtype)
-        for start in range(0, frames, CHUNK_FRAMES):
-            lq[:, :, start:start + CHUNK_FRAMES] = _upscale(images[start:start + CHUNK_FRAMES], out_h, out_w, pad_h, pad_w)
         compression = int(temporal_compression)
         repeat = TEMPORAL_DOWNSAMPLE // compression
         # the timeline is padded to compression * n + 1 frames, then every later frame is repeated onto the model's 4x grid
         lq_frames = 1 + -(-(frames - 1) // compression) * compression * repeat
-        lat_h, lat_w = lq.shape[-2] // down, lq.shape[-1] // down
+        lat_h, lat_w = (out_h + pad_h) // down, (out_w + pad_w) // down
 
         # overlaps in latent pixels, the tiles and their feather masks use the same value
         dit_overlap, vae_overlap = round(dit_overlap * scale / down), round(vae_overlap * scale / down)
@@ -258,7 +259,11 @@ class FlashVSRPlusUpscale(io.ComfyNode):
         dit_tiles = _latent_tiles(lat_h, lat_w, dit_tile_size * scale / down, dit_overlap, INPUT_MULTIPLE // down) if dit_tiled else [(0, 0, lat_w, lat_h)]
         tile_h, tile_w = dit_tiles[0][3] - dit_tiles[0][1], dit_tiles[0][2] - dit_tiles[0][0]
         with comfy.model_prefetch.pause_malloc_graph():
-            comfy.model_management.load_models_gpu([pipe["dit"]], memory_required=_dit_memory(tile_h * down, tile_w * down))
+            comfy.model_management.load_models_gpu([pipe["dit"]], memory_required=max(_dit_memory(tile_h * down, tile_w * down), _frame_memory(lat_h * down, lat_w * down)))
+        # the LQ frames are kept once in the model dtype, chunks are gathered through timeline
+        lq = torch.empty(1, 3, frames, out_h + pad_h, out_w + pad_w, dtype=dtype)
+        for i in range(frames):
+            lq[:, :, i:i + 1] = _upscale(images[i:i + 1].to(device), out_h, out_w, pad_h, pad_w).to(dtype)
         vae_tiles = _latent_tiles(lat_h, lat_w, vae_tile_size * scale / down, vae_overlap) if vae_tiled else [(0, 0, lat_w, lat_h)]
 
         logging.info(f"FlashVSR+: {pipe['mode']} ({pipe['weights']}), {frames} frames {width}x{height} -> {out_w}x{out_h} (x{scale:g}), "
@@ -304,7 +309,7 @@ class FlashVSRPlusUpscale(io.ComfyNode):
 
             vae_h, vae_w = vae_tiles[0][3] - vae_tiles[0][1], vae_tiles[0][2] - vae_tiles[0][0]
             with comfy.model_prefetch.pause_malloc_graph():
-                comfy.model_management.load_models_gpu([pipe["decoder"]], memory_required=_decoder_memory(vae_h * down, vae_w * down))
+                comfy.model_management.load_models_gpu([pipe["decoder"]], memory_required=max(_decoder_memory(vae_h * down, vae_w * down), _frame_memory(out_h, out_w) if color_correction else 0))
             # tiles are blended straight into the output, their masks are normalized so the weights of every pixel sum to 1
             out = torch.zeros(frames, out_h, out_w, 3, device=comfy.model_management.intermediate_device())
             mask = create_feather_mask(vae_h * down, vae_w * down, vae_overlap * down if len(vae_tiles) > 1 else 0)
@@ -327,10 +332,9 @@ class FlashVSRPlusUpscale(io.ComfyNode):
         del lq, latents
 
         if color_correction:
-            for start in range(0, frames, CHUNK_FRAMES):
-                chunk = out[start:start + CHUNK_FRAMES]
-                reference = _upscale(images[start:start + CHUNK_FRAMES], out_h, out_w, 0, 0)
-                chunk.copy_(wavelet_color_correction(chunk.movedim(-1, 0).unsqueeze(0), reference)[0].movedim(0, -1))
+            for i in range(frames):
+                reference = _upscale(images[i:i + 1].to(device), out_h, out_w, 0, 0)
+                out[i:i + 1] = wavelet_color_correction(out[i:i + 1].to(device).movedim(-1, 0).unsqueeze(0), reference)[0].movedim(0, -1)
         return io.NodeOutput(out.add_(1.0).mul_(0.5).clamp_(0.0, 1.0))
 
 

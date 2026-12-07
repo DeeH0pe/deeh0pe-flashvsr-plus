@@ -12,7 +12,7 @@ It includes a Triton sparse attention kernel with RDNA4 tuning, and ComfyUI hand
 
 - Tuned for AMD ROCm on Windows.
 - ComfyUI model management, including DynamicVRAM.
-- Memory-saving frame handling: upscaled input frames are stored once in bf16 and sent to the GPU in 16-frame chunks, so longer clips fit in RAM.
+- Memory-saving frame handling: input frames are upscaled on the GPU in 16-frame chunks and not stored, so longer clips fit in RAM.
 - Triton sparse attention kernel, with ComfyUI attention as fallback.
 - Spatial tiling, set separately for the DiT and the decoder.
 - Optional int8 DiT weights.
@@ -22,10 +22,13 @@ It includes a Triton sparse attention kernel with RDNA4 tuning, and ComfyUI hand
 ### 1.0.3
 
 - ✨ Update the Tiny Decoder to fp16: finer tone steps in bright areas, and ComfyUI's `--fp16-vae`, `--bf16-vae` and `--fp32-vae` flags now apply to it.
-- ⚡ Info: about 25% faster per run.
+- ⚡ Info: about 35% faster per run.
 - ⚡ Info: the decoder convolutions use Winograd kernels on AMD, padding after the last frame is no longer decoded, and the upscale and color correction run on the GPU.
+- ⚡ Info: the LQ projection runs in fp16 as 2D convolutions, the DiT keeps its tokens in attention window order, and fixed attention masks are no longer scored.
+- 💾 Info: about 25% less peak VRAM with 128 px tiles, so more fits next to FlashVSR+.
+- 💾 Info: the weights are kept in bf16 and fp16 instead of float32, and the LQ projection handles one output frame at a time.
 - 💾 Info: about 40% less peak RAM for the video frames than in 1.0.2 at the same settings, so longer clips fit before RAM runs out. Runs with `temporal_compression` 1 or color correction needed the most extra RAM and now save about 75%.
-- 💾 Info: decoded chunks are blended straight into the output instead of being collected as a second full clip.
+- 💾 Info: decoded chunks are blended straight into the output instead of being collected as a second full clip, and the upscaled input frames are no longer stored.
 - 💾 Info: large resolutions need less VRAM without `dit_tiled` and with identical output: if the DiT's temporal cache does not fit in VRAM, it is kept in RAM, as long as total RAM use stays below 60%. Such runs need more RAM.
 
 ### 1.0.2

@@ -68,7 +68,7 @@ It includes a Triton sparse attention kernel with RDNA4 tuning, and ComfyUI hand
 
 ## Requirements
 
-- A recent ComfyUI with `comfy-kitchen`.
+- ComfyUI 0.38.0 or newer with `comfy-kitchen`.
 - A GPU. Tested on an AMD RX 9070 XT (ROCm on Windows). NVIDIA and Linux should work but are untested. Feedback is welcome.
 - Triton (optional, strongly recommended). Without it the node uses ComfyUI attention, which is several times slower.
 

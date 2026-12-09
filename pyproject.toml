@@ -22,6 +22,7 @@ PublisherId = "deeh0pe"
 DisplayName = "FlashVSR+ (DeeH0pe)"
 Icon = "https://raw.githubusercontent.com/DeeH0pe/deeh0pe-flashvsr-plus/main/assets/icon.svg"
 Banner = "https://raw.githubusercontent.com/DeeH0pe/deeh0pe-flashvsr-plus/main/assets/banner.svg"
+requires-comfyui = ">=0.38.0"
 
 [tool.setuptools.packages.find]
 include = ["models*"]

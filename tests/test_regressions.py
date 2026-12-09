@@ -490,3 +490,25 @@ def test_decoder_weights_are_cast_at_load(nodes, monkeypatch):
     monkeypatch.setattr(nodes, "_patcher", record_patcher)
     nodes.FlashVSRPlusLoader.execute("turbo", "bf16", "comfy")
     assert loaded["TCDecoder.ckpt"] == {torch.float16}
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="needs a GPU")
+def test_time_embedding_without_fp64_device(nodes, monkeypatch):
+    """Devices without float64 (MPS, Intel XPU) must not get a float64 tensor."""
+    embeddings = sys.modules["flashvsr_plus.models.embeddings"]
+    on_device = []
+
+    class RecordFloat64(torch.utils._python_dispatch.TorchDispatchMode):
+        def __torch_dispatch__(self, func, types, args=(), kwargs=None):
+            out = func(*args, **(kwargs or {}))
+            if isinstance(out, torch.Tensor) and out.dtype == torch.float64 and out.device.type != "cpu":
+                on_device.append(func)
+            return out
+
+    monkeypatch.setattr(comfy.model_management, "supports_fp64", lambda device=None: False)
+    timestep = torch.tensor([999.0], device="cuda", dtype=torch.bfloat16)
+    expected = embeddings.sinusoidal_embedding_1d(256, timestep.cpu())
+    with RecordFloat64():
+        out = embeddings.sinusoidal_embedding_1d(256, timestep)
+    assert on_device == []
+    assert out.device == timestep.device and torch.equal(out.cpu(), expected)

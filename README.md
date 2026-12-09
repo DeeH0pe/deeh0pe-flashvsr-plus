@@ -23,6 +23,7 @@ It includes a Triton sparse attention kernel with RDNA4 tuning, and ComfyUI hand
 
 - 🐛 Fix tile blending at the frame edges: with `vae_tiled` or `dit_tiled`, tile borders could show as hard steps near the edges of the video, now they blend smoothly up to the edge.
 - 🐛 Fix the int8 conversion with `--models-directory`: the command from the error message converted the wrong folder and broke on paths with spaces, now it converts the folder the loader reads.
+- 🐛 Fix Apple MPS and Intel XPU: the run failed at the first chunk because these devices have no float64, now it runs.
 
 ### 1.0.3
 

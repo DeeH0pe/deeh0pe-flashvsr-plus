@@ -1,12 +1,14 @@
 import torch
 
+import comfy.model_management
 from comfy.ldm.flux.math import rope
 
 
 def sinusoidal_embedding_1d(dim, position):
-    # computed in float64 and cast back to the timestep dtype like Wan, needed for bf16 parity
-    frequencies = torch.outer(position.to(torch.float64).flatten(), torch.pow(10000.0, -torch.arange(dim // 2, device=position.device, dtype=torch.float64) / (dim // 2)))
-    return torch.cat([frequencies.cos(), frequencies.sin()], dim=-1).to(position.dtype)
+    # computed in float64 and cast back to the timestep dtype like Wan, needed for bf16 parity; on the CPU for devices without float64
+    device = position.device if comfy.model_management.supports_fp64(position.device) else torch.device("cpu")
+    frequencies = torch.outer(position.to(device, torch.float64).flatten(), torch.pow(10000.0, -torch.arange(dim // 2, device=device, dtype=torch.float64) / (dim // 2)))
+    return torch.cat([frequencies.cos(), frequencies.sin()], dim=-1).to(position.device, position.dtype)
 
 
 def rope_freqs_3d(shape, head_dim, device, temporal_offset=0):

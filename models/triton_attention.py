@@ -19,10 +19,9 @@ def _stream_block_sparse_fwd(q_ptr, k_ptr, v_ptr, row_counts, col_idx, out_ptr,
     q_block = pid % q_blocks
     bh = pid // q_blocks
 
-    # alignment hints for vectorized loads, the values are unchanged
+    # contiguity hints for vectorized loads, the values are unchanged
     offs_m = tl.max_contiguous(tl.arange(0, 128), 128)
     offs_d = tl.max_contiguous(tl.arange(0, HEAD_DIM), HEAD_DIM)
-    tl.multiple_of(offs_d, 16)
 
     q_base = q_ptr + bh * stride_q_bh + q_block * stride_q_block
     q = tl.load(q_base + offs_m[:, None] * stride_q_token + offs_d[None, :] * stride_q_dim)

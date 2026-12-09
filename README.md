@@ -19,6 +19,10 @@ It includes a Triton sparse attention kernel with RDNA4 tuning, and ComfyUI hand
 
 ## Changelog
 
+### 1.0.4
+
+- 🐛 Fix tile blending at the frame edges: with `vae_tiled` or `dit_tiled`, tile borders could show as hard steps near the edges of the video, now they blend smoothly up to the edge.
+
 ### 1.0.3
 
 - ✨ Update the Tiny Decoder to fp16: finer tone steps in bright areas, and ComfyUI's `--fp16-vae`, `--bf16-vae` and `--fp32-vae` flags now apply to it.

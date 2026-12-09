@@ -431,3 +431,24 @@ def test_color_correction_keeps_detail_of_generated(nodes):
     content, style = generated[0].transpose(0, 1), reference[0].transpose(0, 1)
     expected = (content - video._low_frequency(content, 5) + video._low_frequency(style, 5)).clamp(0, 1).transpose(0, 1)[None]
     torch.testing.assert_close(video.wavelet_color_correction(generated, reference), expected, atol=1e-6, rtol=0)
+
+
+@pytest.mark.parametrize("axis", [0, 1])
+def test_tile_blend_reaches_frame_edges(nodes, monkeypatch, axis):
+    """Tiles that only differ along one axis have to blend the same way everywhere along the other one."""
+    def fake_denoise(dit_patcher, lq, timeline, noise, prompt, cache_text_context, step, device, dtype):
+        return torch.zeros(noise.shape, dtype=dtype)
+
+    def fake_decode(decoder, latents, lq, timeline, repeat, device, dtype):
+        yield 0, torch.full((1, 3, 1, *lq.shape[-2:]), lq.region[axis].start / 256)
+
+    monkeypatch.setattr(comfy.model_management, "get_torch_device", lambda: torch.device("cpu"))
+    monkeypatch.setattr(comfy.model_management, "load_models_gpu", lambda *args, **kwargs: None)
+    monkeypatch.setattr(nodes, "_denoise", fake_denoise)
+    monkeypatch.setattr(nodes, "_decode", fake_decode)
+    pipe = {"mode": "turbo", "weights": "bf16", "dit": SimpleNamespace(model=None), "decoder": SimpleNamespace(model=None),
+            "prompt": torch.zeros(1, 4096), "dtype": torch.bfloat16, "lq_dtype": torch.float16, "decoder_dtype": torch.float32}
+    out = nodes.FlashVSRPlusUpscale.execute(pipe, torch.rand(1, 64, 64, 3), 4.0, "4", False, 1, vae_tiled=True, vae_tile_size=32, vae_overlap=8).result[0]
+    lines = out[0, :, :, 0].movedim(axis, 1)
+    assert lines[0].unique().numel() > 2
+    torch.testing.assert_close(lines, lines[128:129].expand_as(lines), atol=1e-5, rtol=0)

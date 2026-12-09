@@ -60,15 +60,15 @@ def calculate_tile_coords(height, width, tile_size, overlap):
 
 def create_feather_mask(height, width, overlap):
     overlap = max(0, min(int(overlap), height // 2, width // 2))
-    mask = torch.ones(height, width)
+    rows, cols = torch.ones(height), torch.ones(width)
     if overlap > 0:
         # starts above 0 so every pixel keeps some weight
         ramp = 0.5 - 0.5 * torch.cos(math.pi * torch.linspace(1.0 / overlap, 1.0, overlap))
-        mask[:, :overlap] = torch.minimum(mask[:, :overlap], ramp)
-        mask[:, -overlap:] = torch.minimum(mask[:, -overlap:], ramp.flip(0))
-        mask[:overlap] = torch.minimum(mask[:overlap], ramp[:, None])
-        mask[-overlap:] = torch.minimum(mask[-overlap:], ramp.flip(0)[:, None])
-    return mask
+        for edge in (rows, cols):
+            edge[:overlap] = ramp
+            edge[-overlap:] = ramp.flip(0)
+    # a product, so a ramp at a frame edge without a neighbor tile cancels out when the weights are normalized
+    return rows[:, None] * cols
 
 
 def _load_state_dict(path, int8):

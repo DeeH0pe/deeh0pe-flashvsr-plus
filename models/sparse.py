@@ -48,6 +48,7 @@ def stream_block_mask(q_windows, k_windows, grid_shape, topk, local_range):
     # strict threshold on the (k+1)-th value, like the original: ties can select fewer than k blocks
     threshold = grouped.topk(count + 1, dim=-1).values[..., -1:]
     block_mask = (grouped > threshold).reshape(batch, heads, query_blocks, key_blocks) & candidates
-    # an all-tied row selects nothing, fall back to its first candidate without a host sync
+    # top-k runs per group of rows, so a row can select nothing (ties, or fewer blocks than rows): fall back to its
+    # first candidate without a host sync; falling back to its own window instead measured worse temporal consistency
     first = torch.zeros_like(candidates).scatter_(-1, candidates.to(torch.int32).argmax(dim=-1, keepdim=True), True)
     return torch.where(block_mask.any(dim=-1, keepdim=True), block_mask, first)

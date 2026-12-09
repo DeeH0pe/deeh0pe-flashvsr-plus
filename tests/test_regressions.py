@@ -512,3 +512,12 @@ def test_time_embedding_without_fp64_device(nodes, monkeypatch):
         out = embeddings.sinusoidal_embedding_1d(256, timestep)
     assert on_device == []
     assert out.device == timestep.device and torch.equal(out.cpu(), expected)
+
+
+def test_int8_file_without_a_linear_weight(nodes):
+    """ComfyUI's quantized Linear sets a missing weight to None instead of reporting it, the loader has to catch that."""
+    operations = comfy.ops.mixed_precision_ops({"mixed_ops": True}, torch.bfloat16)
+    module = torch.nn.Sequential(operations.Linear(4, 4), operations.Linear(4, 4))
+    sd = {"0.weight": torch.zeros(4, 4, dtype=torch.bfloat16), "0.bias": torch.zeros(4, dtype=torch.bfloat16), "1.bias": torch.zeros(4, dtype=torch.bfloat16)}
+    with pytest.raises(RuntimeError, match=r"missing=\['1\.weight'\]"):
+        nodes._patcher(module, sd, torch.device("cpu"), torch.device("cpu"), "dit_int8.safetensors")

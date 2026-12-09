@@ -88,6 +88,8 @@ def _patcher(module, sd, load_device, offload_device, name):
     comfy.model_management.archive_model_dtypes(module)
     patcher = comfy.model_patcher.CoreModelPatcher(module, load_device=load_device, offload_device=offload_device)
     missing, unexpected = module.load_state_dict(sd, strict=False, assign=patcher.is_dynamic())
+    # quantized Linears set a missing weight to None instead of reporting it
+    missing += [f"{key}.weight" for key, m in module.named_modules() if isinstance(m, comfy.ops.MixedPrecisionOp) and m.weight is None]
     if missing or unexpected:
         raise RuntimeError(f"{name} does not match FlashVSR+: missing={missing[:5]}, unexpected={unexpected[:5]}")
     return patcher

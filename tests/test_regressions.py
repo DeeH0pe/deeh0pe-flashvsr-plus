@@ -1,6 +1,8 @@
 import gc
+import importlib.util
 import json
 import os
+import re
 import sys
 from types import SimpleNamespace
 
@@ -55,6 +57,25 @@ def test_int8_missing_message(nodes, tmp_path):
     message = str(error.value)
     assert os.path.join(nodes.PACKAGE_ROOT, "convert_int8.py") in message
     assert "bf16" in message
+
+
+def test_int8_message_command_reads_the_models_folder(nodes, monkeypatch, tmp_path):
+    """The command in the message has to convert the file the loader looks for, also with --models-directory."""
+    missing = tmp_path / "my models" / "FlashVSR_Plus" / "turbo" / "dit_int8.safetensors"
+    with pytest.raises(FileNotFoundError) as error:
+        nodes._load_state_dict(str(missing), True)
+    script, mode, root = re.search(r'python "(.+)" (\w+) "(.+)"$', str(error.value)).groups()
+    spec = importlib.util.spec_from_file_location("convert_int8", script)
+    convert_int8 = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(convert_int8)
+
+    def stop(path):
+        raise Built(path)
+
+    monkeypatch.setattr(convert_int8, "load_file", stop)
+    with pytest.raises(Built) as read:
+        convert_int8.convert(mode, root)
+    assert read.value.args[0] == str(missing.with_name("dit.safetensors"))
 
 
 def test_rgba_input(nodes, monkeypatch):

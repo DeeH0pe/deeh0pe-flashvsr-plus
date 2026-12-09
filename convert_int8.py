@@ -1,5 +1,5 @@
 # Converts models/FlashVSR_Plus/<mode>/dit.safetensors to dit_int8.safetensors (int8 ConvRot linears, rest bf16).
-# Run with the ComfyUI python: python custom_nodes/FlashVSR_Plus/convert_int8.py turbo
+# Run with the ComfyUI python: python custom_nodes/FlashVSR_Plus/convert_int8.py turbo [models/FlashVSR_Plus folder]
 import json
 import os
 import re
@@ -13,10 +13,10 @@ GROUP_SIZE = 256
 LINEAR = re.compile(r"blocks\.\d+\.((self|cross)_attn\.[qkvo]|ffn\.[02])\.weight$")
 
 
-def convert(mode):
+def convert(mode, root=os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "models", "FlashVSR_Plus")):
     if mode not in ("turbo", "base"):
         raise ValueError(f"Unknown FlashVSR+ mode {mode!r}")
-    folder = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "models", "FlashVSR_Plus", mode)
+    folder = os.path.join(root, mode)
     sd = load_file(os.path.join(folder, "dit.safetensors"))
     device = "cuda" if torch.cuda.is_available() else "cpu"
     out, layers = {}, {}
@@ -35,4 +35,4 @@ def convert(mode):
 
 
 if __name__ == "__main__":
-    convert(sys.argv[1] if len(sys.argv) > 1 else "turbo")
+    convert(*sys.argv[1:3] or ["turbo"])

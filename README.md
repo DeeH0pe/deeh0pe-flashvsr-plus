@@ -22,6 +22,7 @@ It includes a Triton sparse attention kernel with RDNA4 tuning, and ComfyUI hand
 ### 1.0.4
 
 - 🐛 Fix tile blending at the frame edges: with `vae_tiled` or `dit_tiled`, tile borders could show as hard steps near the edges of the video, now they blend smoothly up to the edge.
+- 🐛 Fix the int8 conversion with `--models-directory`: the command from the error message converted the wrong folder and broke on paths with spaces, now it converts the folder the loader reads.
 
 ### 1.0.3
 
@@ -96,7 +97,7 @@ About 1.4 GB less VRAM. After one bf16 run has downloaded `dit.safetensors`, run
 python custom_nodes/deeh0pe-flashvsr-plus/convert_int8.py turbo   # or: base
 ```
 
-Then select `weights = int8`.
+With `--models-directory`, add the `FlashVSR_Plus` folder as a second argument; the loader's error message shows the full command. Then select `weights = int8`.
 
 ## Nodes
 

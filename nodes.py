@@ -76,7 +76,7 @@ def _load_state_dict(path, int8):
         return comfy.utils.load_torch_file(path)
     if not os.path.isfile(path):
         mode = os.path.basename(os.path.dirname(path))
-        raise FileNotFoundError(f"{path} is missing: load {mode} with bf16 weights once to download dit.safetensors, then run: python {os.path.join(PACKAGE_ROOT, 'convert_int8.py')} {mode}")
+        raise FileNotFoundError(f"{path} is missing: load {mode} with bf16 weights once to download dit.safetensors, then run: python \"{os.path.join(PACKAGE_ROOT, 'convert_int8.py')}\" {mode} \"{os.path.dirname(os.path.dirname(path))}\"")
     sd, metadata = comfy.utils.load_torch_file(path, return_metadata=True)
     sd, _ = comfy.utils.convert_old_quants(sd, "", metadata)
     if not any(k.endswith(".comfy_quant") for k in sd):

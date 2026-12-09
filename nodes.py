@@ -58,17 +58,21 @@ def calculate_tile_coords(height, width, tile_size, overlap):
     return coords
 
 
-def create_feather_mask(height, width, overlap):
-    overlap = max(0, min(int(overlap), height // 2, width // 2))
-    rows, cols = torch.ones(height), torch.ones(width)
+def _feather_ramp(size, overlap):
+    # capped at half of this axis only: a clip thinner than one tile is still tiled along the other axis
+    overlap = max(0, min(int(overlap), size // 2))
+    edge = torch.ones(size)
     if overlap > 0:
         # starts above 0 so every pixel keeps some weight
         ramp = 0.5 - 0.5 * torch.cos(math.pi * torch.linspace(1.0 / overlap, 1.0, overlap))
-        for edge in (rows, cols):
-            edge[:overlap] = ramp
-            edge[-overlap:] = ramp.flip(0)
+        edge[:overlap] = ramp
+        edge[-overlap:] = ramp.flip(0)
+    return edge
+
+
+def create_feather_mask(height, width, overlap):
     # a product, so a ramp at a frame edge without a neighbor tile cancels out when the weights are normalized
-    return rows[:, None] * cols
+    return _feather_ramp(height, overlap)[:, None] * _feather_ramp(width, overlap)
 
 
 def _load_state_dict(path, int8):
@@ -435,7 +439,7 @@ def _tiling_info(enabled, tiles, down, overlap):
     if len(tiles) == 1:
         return "on, clip fits in one tile"
     # the feather mask caps the overlap at half a tile
-    return f"on, {len(tiles)} tiles ({cols}x{rows}) of {(x2 - x1) * down}x{(y2 - y1) * down} px, overlap {min(overlap, (x2 - x1) // 2, (y2 - y1) // 2) * down} px"
+    return f"on, {len(tiles)} tiles ({cols}x{rows}) of {(x2 - x1) * down}x{(y2 - y1) * down} px, overlap {min(overlap, max(x2 - x1, y2 - y1) // 2) * down} px"
 
 
 def _latent_tiles(height, width, tile, overlap, multiple=1):

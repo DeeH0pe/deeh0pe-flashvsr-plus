@@ -27,7 +27,7 @@ It includes a Triton sparse attention kernel with RDNA4 tuning, and ComfyUI hand
 - 🐛 Fix incomplete int8 files: a missing layer weight was accepted and crashed during the run, now loading stops with an error naming the layer.
 - 🐛 Fix cancelling during color correction: the remaining frames were still processed, now the run stops right away.
 - 🐛 Fix the example workflow missing from ComfyUI's Templates: it now appears there.
-
+- 🐛 Fix tile blending on very narrow videos: with `dit_tiled` or `vae_tiled` on a clip thinner than one tile, tiles blended over less than the set overlap, now they blend over the full overlap.
 ### 1.0.3
 
 - ✨ Update the Tiny Decoder to fp16: finer tone steps in bright areas, and ComfyUI's `--fp16-vae`, `--bf16-vae` and `--fp32-vae` flags now apply to it.

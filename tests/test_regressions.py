@@ -480,6 +480,12 @@ def test_tile_blend_reaches_frame_edges(nodes, monkeypatch, axis):
     torch.testing.assert_close(lines, lines[128:129].expand_as(lines), atol=1e-5, rtol=0)
 
 
+def test_feather_ramp_spans_overlap_on_thin_tiles(nodes):
+    """A clip thinner than one tile is tiled along the other axis only, the blend there has to use the full overlap."""
+    thin, square = nodes.create_feather_mask(16, 32, 12), nodes.create_feather_mask(32, 32, 12)
+    torch.testing.assert_close(thin[8], square[16], atol=0, rtol=0)
+
+
 def test_decoder_weights_are_cast_at_load(nodes, monkeypatch):
     loaded = {}
 

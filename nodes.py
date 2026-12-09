@@ -150,7 +150,8 @@ class FlashVSRPlusLoader(io.ComfyNode):
         # MIOpen has Winograd convolutions for fp16 but not for bf16
         decoder_dtype = comfy.model_management.vae_dtype(load_device, [torch.float16, torch.bfloat16])
         decoder = TinyDecoder().to(decoder_dtype)
-        decoder_patcher = _patcher(decoder, comfy.utils.load_torch_file(decoder_path), load_device, comfy.model_management.vae_offload_device(), "TCDecoder.ckpt")
+        decoder_sd = {k: v.to(decoder_dtype) for k, v in comfy.utils.load_torch_file(decoder_path).items()}
+        decoder_patcher = _patcher(decoder, decoder_sd, load_device, comfy.model_management.vae_offload_device(), "TCDecoder.ckpt")
 
         prompt = torch.load(os.path.join(PACKAGE_ROOT, "prompt_tensor", "posi_prompt.pth"), map_location="cpu", weights_only=True).squeeze(0)
         logging.info(f"FlashVSR+: {mode} ({weights}), {'Triton' if use_triton else 'ComfyUI'} sparse attention")
@@ -196,7 +197,7 @@ def _cache_ram(device):
 
 
 def _weight_memory(dit, dtype):
-    """VRAM of the DiT weights. DynamicVRAM keeps them in the checkpoint dtype until they are used, so the model size is not the VRAM size."""
+    """VRAM of the DiT weights in the compute dtype, quantized weights in their stored size."""
     return sum(p.nbytes if isinstance(p, QuantizedTensor) else p.numel() * dtype.itemsize for p in dit.parameters())
 
 

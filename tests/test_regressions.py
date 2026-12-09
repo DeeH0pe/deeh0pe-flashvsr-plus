@@ -11,6 +11,7 @@ import torch
 import comfy.model_management
 import comfy.ops
 import comfy.system_memory
+import comfy.utils
 
 
 class Built(Exception):
@@ -452,3 +453,19 @@ def test_tile_blend_reaches_frame_edges(nodes, monkeypatch, axis):
     lines = out[0, :, :, 0].movedim(axis, 1)
     assert lines[0].unique().numel() > 2
     torch.testing.assert_close(lines, lines[128:129].expand_as(lines), atol=1e-5, rtol=0)
+
+
+def test_decoder_weights_are_cast_at_load(nodes, monkeypatch):
+    loaded = {}
+
+    def record_patcher(module, sd, load_device, offload_device, name):
+        loaded[name] = {v.dtype for v in sd.values()}
+
+    monkeypatch.setattr(comfy.model_management, "get_torch_device", lambda: torch.device("cpu"))
+    monkeypatch.setattr(comfy.model_management, "vae_dtype", lambda *args: torch.float16)
+    monkeypatch.setattr(os.path, "isfile", lambda path: True)
+    monkeypatch.setattr(comfy.utils, "load_torch_file", lambda path: {"weight": torch.zeros(1)})
+    monkeypatch.setattr(nodes, "FlashVSRDiT", lambda *args, **kwargs: None)
+    monkeypatch.setattr(nodes, "_patcher", record_patcher)
+    nodes.FlashVSRPlusLoader.execute("turbo", "bf16", "comfy")
+    assert loaded["TCDecoder.ckpt"] == {torch.float16}

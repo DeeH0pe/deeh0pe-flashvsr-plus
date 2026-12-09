@@ -486,6 +486,21 @@ def test_feather_ramp_spans_overlap_on_thin_tiles(nodes):
     torch.testing.assert_close(thin[8], square[16], atol=0, rtol=0)
 
 
+def test_empty_image_batch_is_rejected_before_loading(nodes, monkeypatch):
+    def fake_denoise(dit_patcher, lq, timeline, noise, prompt, cache_text_context, step, device, dtype):
+        return torch.zeros(noise.shape, dtype=dtype)
+
+    loaded = []
+    monkeypatch.setattr(comfy.model_management, "get_torch_device", lambda: torch.device("cpu"))
+    monkeypatch.setattr(comfy.model_management, "load_models_gpu", lambda *args, **kwargs: loaded.append(args))
+    monkeypatch.setattr(nodes, "_denoise", fake_denoise)
+    pipe = {"mode": "turbo", "weights": "bf16", "dit": SimpleNamespace(model=None), "decoder": SimpleNamespace(model=LQDecoder()),
+            "prompt": torch.zeros(1, 4096), "dtype": torch.bfloat16, "lq_dtype": torch.float16, "decoder_dtype": torch.float32}
+    with pytest.raises(ValueError, match="frame"):
+        nodes.FlashVSRPlusUpscale.execute(pipe, torch.zeros(0, 8, 8, 3), 1.0, "4", False, 1)
+    assert loaded == []
+
+
 def test_decoder_weights_are_cast_at_load(nodes, monkeypatch):
     loaded = {}
 

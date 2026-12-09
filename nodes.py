@@ -321,6 +321,8 @@ class FlashVSRPlusUpscale(io.ComfyNode):
     def execute(cls, pipe, images, scale, temporal_compression, color_correction, seed, dit_tiled=False, dit_tile_size=128, dit_overlap=24,
                 vae_tiled=False, vae_tile_size=128, vae_overlap=24, cache_text_context=True) -> io.NodeOutput:
         frames, height, width = images.shape[:3]
+        if frames == 0:
+            raise ValueError("FlashVSR+ needs at least one input frame")
         out_h, out_w = round(height * scale), round(width * scale)
         device = comfy.model_management.get_torch_device()
         dtype, lq_dtype, decoder_dtype = pipe["dtype"], pipe["lq_dtype"], pipe["decoder_dtype"]

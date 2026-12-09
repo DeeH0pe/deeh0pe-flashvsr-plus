@@ -377,50 +377,43 @@ class FlashVSRPlusUpscale(io.ComfyNode):
         generator = torch.Generator(device=device).manual_seed(seed)
         noise = torch.cat([torch.randn(1, LATENT_CHANNELS, CHUNK_LATENTS, lat_h, lat_w, generator=generator, device=device, dtype=dtype).cpu() for _ in range(chunks)], dim=2)
 
-        # ComfyUI disables cuDNN/MIOpen on AMD unless COMFYUI_ENABLE_MIOPEN is set, which leaves the
-        # LQ projection and decoder convolutions on the slow fallback (about 3.5x slower on gfx1201)
-        cudnn_enabled = torch.backends.cudnn.enabled
-        torch.backends.cudnn.enabled = True
-        try:
-            latents = torch.zeros(1, LATENT_CHANNELS, noise.shape[2], lat_h, lat_w)
-            weight = torch.zeros(lat_h, lat_w)
-            mask = create_feather_mask(tile_h, tile_w, dit_overlap if len(dit_tiles) > 1 else 0)
-            # model frame t shows padded frame 0 or 1 + (t - 1) // repeat, every padded frame past the clip shows its last frame
-            timeline = [min(0 if t == 0 else 1 + (t - 1) // repeat, frames - 1) for t in range(1 + chunks * CHUNK_FRAMES)]
-            for x1, y1, x2, y2 in dit_tiles:
-                tile = _denoise(pipe["dit"], lq.crop(slice(y1 * down, y2 * down), slice(x1 * down, x2 * down)), timeline, noise[..., y1:y2, x1:x2], pipe["prompt"], cache_text_context, step, device, dtype)
-                latents[..., y1:y2, x1:x2] += tile.float() * mask
-                weight[y1:y2, x1:x2] += mask
-            # the DiT runs whole chunks, the latents after the clip's last frame are not decoded
-            latents = (latents / weight)[:, :, :1 + math.ceil((frames - 1) * repeat / TEMPORAL_DOWNSAMPLE)].to(decoder_dtype)
-            del noise
+        latents = torch.zeros(1, LATENT_CHANNELS, noise.shape[2], lat_h, lat_w)
+        weight = torch.zeros(lat_h, lat_w)
+        mask = create_feather_mask(tile_h, tile_w, dit_overlap if len(dit_tiles) > 1 else 0)
+        # model frame t shows padded frame 0 or 1 + (t - 1) // repeat, every padded frame past the clip shows its last frame
+        timeline = [min(0 if t == 0 else 1 + (t - 1) // repeat, frames - 1) for t in range(1 + chunks * CHUNK_FRAMES)]
+        for x1, y1, x2, y2 in dit_tiles:
+            tile = _denoise(pipe["dit"], lq.crop(slice(y1 * down, y2 * down), slice(x1 * down, x2 * down)), timeline, noise[..., y1:y2, x1:x2], pipe["prompt"], cache_text_context, step, device, dtype)
+            latents[..., y1:y2, x1:x2] += tile.float() * mask
+            weight[y1:y2, x1:x2] += mask
+        # the DiT runs whole chunks, the latents after the clip's last frame are not decoded
+        latents = (latents / weight)[:, :, :1 + math.ceil((frames - 1) * repeat / TEMPORAL_DOWNSAMPLE)].to(decoder_dtype)
+        del noise
 
-            vae_h, vae_w = vae_tiles[0][3] - vae_tiles[0][1], vae_tiles[0][2] - vae_tiles[0][0]
-            with comfy.model_prefetch.pause_malloc_graph():
-                comfy.model_management.load_models_gpu([pipe["decoder"]], memory_required=max(_decoder_memory(vae_h * down, vae_w * down, decoder_dtype), _frame_memory(out_h, out_w) if color_correction else 0))
-            # tiles are blended straight into the output, their masks are normalized so the weights of every pixel sum to 1
-            out = torch.zeros(frames, out_h, out_w, 3, device=comfy.model_management.intermediate_device())
-            mask = create_feather_mask(vae_h * down, vae_w * down, vae_overlap * down if len(vae_tiles) > 1 else 0)
-            weight = torch.zeros(lq.shape[-2], lq.shape[-1])
-            for x1, y1, x2, y2 in vae_tiles:
-                weight[y1 * down:y2 * down, x1 * down:x2 * down] += mask
-            for x1, y1, x2, y2 in vae_tiles:
-                region = (slice(y1 * down, y2 * down), slice(x1 * down, x2 * down))
-                target = out[:, region[0], region[1]]
-                tile_h, tile_w = target.shape[1:3]
-                # nothing to decode for tiles that only cover the padding
-                if tile_h == 0 or tile_w == 0:
-                    continue
-                tile_mask = (mask / weight[region])[:tile_h, :tile_w].to(device)
-                for start, chunk in _decode(pipe["decoder"].model, latents[..., y1:y2, x1:x2], lq.crop(*region), timeline, repeat, device, decoder_dtype):
-                    chunk = chunk[0, :, :frames - start, :tile_h, :tile_w]
-                    if len(vae_tiles) == 1:
-                        target[start:start + chunk.shape[1]] = chunk.movedim(0, -1)
-                    else:
-                        target[start:start + chunk.shape[1]] += (chunk * tile_mask).movedim(0, -1).to(out.device)
-                    del chunk
-        finally:
-            torch.backends.cudnn.enabled = cudnn_enabled
+        vae_h, vae_w = vae_tiles[0][3] - vae_tiles[0][1], vae_tiles[0][2] - vae_tiles[0][0]
+        with comfy.model_prefetch.pause_malloc_graph():
+            comfy.model_management.load_models_gpu([pipe["decoder"]], memory_required=max(_decoder_memory(vae_h * down, vae_w * down, decoder_dtype), _frame_memory(out_h, out_w) if color_correction else 0))
+        # tiles are blended straight into the output, their masks are normalized so the weights of every pixel sum to 1
+        out = torch.zeros(frames, out_h, out_w, 3, device=comfy.model_management.intermediate_device())
+        mask = create_feather_mask(vae_h * down, vae_w * down, vae_overlap * down if len(vae_tiles) > 1 else 0)
+        weight = torch.zeros(lq.shape[-2], lq.shape[-1])
+        for x1, y1, x2, y2 in vae_tiles:
+            weight[y1 * down:y2 * down, x1 * down:x2 * down] += mask
+        for x1, y1, x2, y2 in vae_tiles:
+            region = (slice(y1 * down, y2 * down), slice(x1 * down, x2 * down))
+            target = out[:, region[0], region[1]]
+            tile_h, tile_w = target.shape[1:3]
+            # nothing to decode for tiles that only cover the padding
+            if tile_h == 0 or tile_w == 0:
+                continue
+            tile_mask = (mask / weight[region])[:tile_h, :tile_w].to(device)
+            for start, chunk in _decode(pipe["decoder"].model, latents[..., y1:y2, x1:x2], lq.crop(*region), timeline, repeat, device, decoder_dtype):
+                chunk = chunk[0, :, :frames - start, :tile_h, :tile_w]
+                if len(vae_tiles) == 1:
+                    target[start:start + chunk.shape[1]] = chunk.movedim(0, -1)
+                else:
+                    target[start:start + chunk.shape[1]] += (chunk * tile_mask).movedim(0, -1).to(out.device)
+                del chunk
         del lq, latents
 
         if color_correction:

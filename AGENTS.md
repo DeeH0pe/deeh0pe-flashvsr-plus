@@ -32,7 +32,7 @@ ComfyUI custom nodes for FlashVSR+. The ComfyUI repository's `AGENTS.md` also ap
 
 ## Nodes and example workflow
 
-- Any change to node inputs, outputs, defaults or names updates `example_workflow/flashvsr_plus_example_workflow.json` in the same commit.
+- Any change to node inputs, outputs, defaults or names updates `example_workflows/flashvsr_plus_example_workflow.json` in the same commit.
 - New inputs get defaults; keep existing workflows loading.
 
 ## Commits

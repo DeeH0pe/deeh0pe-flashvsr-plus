@@ -1,3 +1,4 @@
+import asyncio
 import gc
 import importlib.util
 import json
@@ -9,11 +10,14 @@ from types import SimpleNamespace
 import psutil
 import pytest
 import torch
+from aiohttp import test_utils, web
 
 import comfy.model_management
 import comfy.ops
 import comfy.system_memory
 import comfy.utils
+import folder_paths
+from app.custom_node_manager import CustomNodeManager
 
 
 class Built(Exception):
@@ -124,7 +128,7 @@ def test_output_frames_follow_input(nodes, monkeypatch, compression, vae_tiled):
 
 
 def test_example_workflow_named_values():
-    with open(os.path.join(os.path.dirname(os.path.dirname(__file__)), "example_workflow", "flashvsr_plus_example_workflow.json"), encoding="utf-8") as f:
+    with open(os.path.join(os.path.dirname(os.path.dirname(__file__)), "example_workflows", "flashvsr_plus_example_workflow.json"), encoding="utf-8") as f:
         workflow = json.load(f)
     for node in workflow["nodes"]:
         if not node["type"].startswith("FlashVSRPlus"):
@@ -550,3 +554,24 @@ def test_color_correction_can_be_cancelled(nodes, monkeypatch):
     finally:
         comfy.model_management.interrupt_current_processing(False)
     assert len(corrected) == 1
+
+
+def test_example_workflow_is_a_template(monkeypatch):
+    """ComfyUI lists and serves templates from example_workflows/, the frontend shows them under Templates."""
+    package = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    name = os.path.basename(package)
+    monkeypatch.setattr(folder_paths, "get_folder_paths", lambda kind: [os.path.dirname(package)])
+
+    async def fetch():
+        app, routes = web.Application(), web.RouteTableDef()
+        CustomNodeManager().add_routes(routes, app, [(name, package)])
+        app.add_routes(routes)
+        async with test_utils.TestClient(test_utils.TestServer(app)) as client:
+            listed = await (await client.get("/workflow_templates")).json()
+            served = await client.get(f"/api/workflow_templates/{name}/flashvsr_plus_example_workflow.json")
+            return listed, served.status, await served.read()
+
+    listed, status, served = asyncio.run(fetch())
+    assert listed.get(name) == ["flashvsr_plus_example_workflow"]
+    with open(os.path.join(package, "example_workflows", "flashvsr_plus_example_workflow.json"), "rb") as f:
+        assert (status, served) == (200, f.read())

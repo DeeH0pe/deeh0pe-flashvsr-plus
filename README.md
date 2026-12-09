@@ -26,6 +26,7 @@ It includes a Triton sparse attention kernel with RDNA4 tuning, and ComfyUI hand
 - 🐛 Fix Apple MPS and Intel XPU: the run failed at the first chunk because these devices have no float64, now it runs.
 - 🐛 Fix incomplete int8 files: a missing layer weight was accepted and crashed during the run, now loading stops with an error naming the layer.
 - 🐛 Fix cancelling during color correction: the remaining frames were still processed, now the run stops right away.
+- 🐛 Fix the example workflow missing from ComfyUI's Templates: it now appears there.
 
 ### 1.0.3
 
@@ -124,7 +125,7 @@ With `--models-directory`, add the `FlashVSR_Plus` folder as a second argument; 
 | `vae_tiled` / `vae_tile_size` / `vae_overlap` | off / 128 / 24 | Decoder spatial tiles, in input pixels. |
 | `cache_text_context` | on | Computes the text K/V once per run. |
 
-An example workflow is in `example_workflow/`.
+An example workflow is in `example_workflows/` and appears in ComfyUI under Templates.
 
 ## Tips
 

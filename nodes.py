@@ -419,6 +419,7 @@ class FlashVSRPlusUpscale(io.ComfyNode):
 
         if color_correction:
             for i in range(frames):
+                comfy.model_management.throw_exception_if_processing_interrupted()
                 reference = _upscale(images[i:i + 1].to(device), out_h, out_w, 0, 0).add_(1.0).mul_(0.5)
                 out[i:i + 1] = wavelet_color_correction(out[i:i + 1].to(device).movedim(-1, 0).unsqueeze(0), reference)[0].movedim(0, -1)
         else:

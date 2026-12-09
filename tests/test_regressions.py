@@ -521,3 +521,32 @@ def test_int8_file_without_a_linear_weight(nodes):
     sd = {"0.weight": torch.zeros(4, 4, dtype=torch.bfloat16), "0.bias": torch.zeros(4, dtype=torch.bfloat16), "1.bias": torch.zeros(4, dtype=torch.bfloat16)}
     with pytest.raises(RuntimeError, match=r"missing=\['1\.weight'\]"):
         nodes._patcher(module, sd, torch.device("cpu"), torch.device("cpu"), "dit_int8.safetensors")
+
+
+def test_color_correction_can_be_cancelled(nodes, monkeypatch):
+    def fake_denoise(dit_patcher, lq, timeline, noise, prompt, cache_text_context, step, device, dtype):
+        return torch.zeros(noise.shape, dtype=dtype)
+
+    def fake_decode(decoder, latents, lq, timeline, repeat, device, dtype):
+        yield 0, torch.zeros(1, 3, 1, *lq.shape[-2:])
+
+    corrected = []
+
+    def cancel_in_first_frame(generated, reference):
+        corrected.append(generated)
+        comfy.model_management.interrupt_current_processing(True)
+        return generated[0]
+
+    monkeypatch.setattr(comfy.model_management, "get_torch_device", lambda: torch.device("cpu"))
+    monkeypatch.setattr(comfy.model_management, "load_models_gpu", lambda *args, **kwargs: None)
+    monkeypatch.setattr(nodes, "_denoise", fake_denoise)
+    monkeypatch.setattr(nodes, "_decode", fake_decode)
+    monkeypatch.setattr(nodes, "wavelet_color_correction", cancel_in_first_frame)
+    pipe = {"mode": "turbo", "weights": "bf16", "dit": SimpleNamespace(model=None), "decoder": SimpleNamespace(model=None),
+            "prompt": torch.zeros(1, 4096), "dtype": torch.bfloat16, "lq_dtype": torch.float16, "decoder_dtype": torch.float32}
+    try:
+        with pytest.raises(comfy.model_management.InterruptProcessingException):
+            nodes.FlashVSRPlusUpscale.execute(pipe, torch.rand(4, 32, 32, 3), 4.0, "4", True, 1)
+    finally:
+        comfy.model_management.interrupt_current_processing(False)
+    assert len(corrected) == 1

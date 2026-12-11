@@ -29,19 +29,14 @@ It includes a Triton sparse attention kernel with RDNA4 tuning, and ComfyUI hand
 - 🐛 Fix the example workflow missing from ComfyUI's Templates: it now appears there.
 - 🐛 Fix an empty image batch: it failed with an unrelated tensor error after loading the model, now it stops right away with a clear message.
 - 🗑️ Remove the forced MIOpen switch: FlashVSR+ now follows ComfyUI's cuDNN/MIOpen setting; on AMD RX 7000/9000 set `COMFYUI_ENABLE_MIOPEN=1` for full speed.
-- ⚡ Info: decoding is about 10% faster with Triton.
-- ⚡ Info: the decoder's MemBlock convolutions skip the channel concat and apply bias, residual and ReLU in one Triton pass.
+- ⚡ Info: decoding is about 10% faster with Triton: the decoder applies bias, residual and ReLU in one pass and skips a channel concat.
 ### 1.0.3
 
 - ✨ Update the Tiny Decoder to fp16: finer tone steps in bright areas, and ComfyUI's `--fp16-vae`, `--bf16-vae` and `--fp32-vae` flags now apply to it.
-- ⚡ Info: about 35% faster per run.
-- ⚡ Info: the decoder convolutions use Winograd kernels on AMD, padding after the last frame is no longer decoded, and the upscale and color correction run on the GPU.
-- ⚡ Info: the LQ projection runs in fp16 as 2D convolutions, the DiT keeps its tokens in attention window order, and fixed attention masks are no longer scored.
-- 💾 Info: about 25% less peak VRAM with 128 px tiles, so more fits next to FlashVSR+.
-- 💾 Info: the weights are kept in bf16 and fp16 instead of float32, and the LQ projection handles one output frame at a time.
-- 💾 Info: about 40% less peak RAM for the video frames than in 1.0.2 at the same settings, so longer clips fit before RAM runs out. Runs with `temporal_compression` 1 or color correction needed the most extra RAM and now save about 75%.
-- 💾 Info: decoded chunks are blended straight into the output instead of being collected as a second full clip, and the upscaled input frames are no longer stored.
-- 💾 Info: large resolutions need less VRAM without `dit_tiled` and with identical output: if the DiT's temporal cache does not fit in VRAM, it is kept in RAM, as long as total RAM use stays below 60%. Such runs need more RAM.
+- ⚡ Info: about 35% faster per run: Winograd decoder convolutions on AMD, an fp16 LQ projection, and upscale and color correction on the GPU.
+- 💾 Info: about 25% less peak VRAM with 128 px tiles: weights in bf16 and fp16 instead of float32.
+- 💾 Info: about 40% less peak RAM for the video frames, up to 75% with `temporal_compression` 1 or color correction: decoded chunks go straight into the output.
+- 💾 Info: large resolutions need less VRAM without `dit_tiled`, output unchanged: the DiT's temporal cache moves to RAM when VRAM is short, up to 60% total RAM use.
 
 ### 1.0.2
 
@@ -50,8 +45,7 @@ It includes a Triton sparse attention kernel with RDNA4 tuning, and ComfyUI hand
 - 🐛 Fix the error for missing int8 weights: it now says to run the mode once with `bf16` and gives the path to `convert_int8.py`.
 - 🐛 Fix the example workflow loading wrong values (`seed`, `dit_tiled` and later inputs) when the frontend restores widget values by name.
 - 🐛 Fix decoder tile blending at scales such as 1.5 or 2.5: the blend now covers exactly the tile overlap, and the console shows the overlap that is actually used.
-- 💾 Info: about 50% less peak system RAM, so longer clips fit before RAM runs out.
-- 💾 Info: the upscaled input frames are stored once in bf16 and fetched per 16-frame chunk instead of being held as several full float32 copies; decoding and the final image conversion also run chunk by chunk.
+- 💾 Info: about 50% less peak system RAM: the upscaled input frames are stored once in bf16 and fetched per 16-frame chunk.
 
 ### 1.0.1
 
@@ -60,10 +54,8 @@ It includes a Triton sparse attention kernel with RDNA4 tuning, and ComfyUI hand
 - 🗑️ Remove the `einops` requirement: one package less to install.
 - 🐛 Fix blank areas and huge tile counts with large tile overlaps: the overlap is now capped at half a tile.
 - 🐛 Fix the missing `control after generate` option on `seed`: the seed can now be randomized or incremented per run.
-- 💾 Info: about 30% less peak VRAM, so larger tiles or resolutions fit on the same GPU.
-- 💾 Info: the Tiny Decoder copies its temporal memory instead of keeping views of whole activations and runs its full-resolution output layers on two frames at a time; the noise stays in RAM and only the current chunk goes to the GPU.
-- ⚡ Info: about 18% faster per run.
-- ⚡ Info: the Tiny Decoder runs its per-frame layers before and after the temporal blocks on whole frame groups instead of frame by frame.
+- 💾 Info: about 30% less peak VRAM: the Tiny Decoder runs its full-resolution layers two frames at a time and keeps less temporal memory.
+- ⚡ Info: about 18% faster per run: the Tiny Decoder runs its per-frame layers on whole frame groups.
 
 ### 1.0.0
 

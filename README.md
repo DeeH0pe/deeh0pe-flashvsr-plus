@@ -21,13 +21,12 @@ It includes a Triton sparse attention kernel with RDNA4 tuning, and ComfyUI hand
 
 ### 1.0.4
 
-- 🐛 Fix tile blending at the frame edges: with `vae_tiled` or `dit_tiled`, tile borders could show as hard steps near the edges of the video, now they blend smoothly up to the edge.
+- 🐛 Fix tile blending: hard tile borders near the video edges and on very narrow clips now blend smoothly over the full overlap.
 - 🐛 Fix the int8 conversion with `--models-directory`: the command from the error message converted the wrong folder and broke on paths with spaces, now it converts the folder the loader reads.
 - 🐛 Fix Apple MPS and Intel XPU: the run failed at the first chunk because these devices have no float64, now it runs.
 - 🐛 Fix incomplete int8 files: a missing layer weight was accepted and crashed during the run, now loading stops with an error naming the layer.
 - 🐛 Fix cancelling during color correction: the remaining frames were still processed, now the run stops right away.
 - 🐛 Fix the example workflow missing from ComfyUI's Templates: it now appears there.
-- 🐛 Fix tile blending on very narrow videos: with `dit_tiled` or `vae_tiled` on a clip thinner than one tile, tiles blended over less than the set overlap, now they blend over the full overlap.
 - 🐛 Fix an empty image batch: it failed with an unrelated tensor error after loading the model, now it stops right away with a clear message.
 - 🗑️ Remove the forced MIOpen switch: FlashVSR+ now follows ComfyUI's cuDNN/MIOpen setting; on AMD RX 7000/9000 set `COMFYUI_ENABLE_MIOPEN=1` for full speed.
 - ⚡ Info: decoding is about 10% faster with Triton.

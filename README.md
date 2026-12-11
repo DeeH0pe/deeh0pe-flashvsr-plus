@@ -29,7 +29,9 @@ It includes a Triton sparse attention kernel with RDNA4 tuning, and ComfyUI hand
 - 🐛 Fix the example workflow missing from ComfyUI's Templates: it now appears there.
 - 🐛 Fix an empty image batch: it failed with an unrelated tensor error after loading the model, now it stops right away with a clear message.
 - 🗑️ Remove the forced MIOpen switch: FlashVSR+ now follows ComfyUI's cuDNN/MIOpen setting; on AMD RX 7000/9000 set `COMFYUI_ENABLE_MIOPEN=1` for full speed.
-- ⚡ Info: about 10% faster decoding: bias, residual and ReLU fused in the decoder.
+- ⚡ Update the Tiny Decoder: with Triton, bias, residual and ReLU run in one fused pass.
+- ⚡ Info: about 10% faster decoding.
+
 ### 1.0.3
 
 - ✨ Update the Tiny Decoder to fp16: finer tone steps in bright areas, and ComfyUI's `--fp16-vae`, `--bf16-vae` and `--fp32-vae` flags now apply to it.

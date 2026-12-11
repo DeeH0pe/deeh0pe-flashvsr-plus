@@ -2,8 +2,15 @@ from collections import deque
 
 import torch
 import torch.nn as nn
+import torch.nn.functional as F
 
+import comfy.ops
 from comfy.taesd.taehv import Clamp, MemBlock, TGrow, conv
+
+try:
+    from .triton_decoder import bias_relu_
+except ImportError:  # needs Triton
+    bias_relu_ = None
 
 
 def pixel_unshuffle_cond(cond):
@@ -18,8 +25,9 @@ def pixel_unshuffle_cond(cond):
 class TinyDecoder(nn.Module):
     """FlashVSR TCDecoder: a widened TAEHV decoder that takes the pixel-unshuffled LQ frames next to the latents."""
 
-    def __init__(self):
+    def __init__(self, use_triton):
         super().__init__()
+        self.use_triton = use_triton
         relu = nn.ReLU(inplace=True)
         self.decoder = nn.Sequential(
             Clamp(), conv(784, 512), relu, conv(512, 512, bias=False), relu,
@@ -34,6 +42,20 @@ class TinyDecoder(nn.Module):
         # the blocks before the first and after the last MemBlock work per frame, they run on whole frame groups
         memblocks = [i for i, block in enumerate(self.decoder) if isinstance(block, MemBlock)]
         self.head, self.tail = memblocks[0], memblocks[-1] + 1
+
+    def memblock(self, block, x, past):
+        """block(x, past): the first conv runs as two convs on x and past instead of one on their concat,
+        bias, residual and ReLU are applied in one pass after each bias-free conv."""
+        if not self.use_triton:
+            return block(x, past)
+        conv1, _, conv2, _, conv3 = block.conv
+        n = x.shape[1]
+        with comfy.ops.CastBiasWeightContext(conv1, x, offloadable=True) as (weight, bias):
+            h = bias_relu_(F.conv2d(x, weight[:, :n], padding=1), bias, F.conv2d(past, weight[:, n:], padding=1))
+        with comfy.ops.CastBiasWeightContext(conv2, h, offloadable=True) as (weight, bias):
+            h = bias_relu_(F.conv2d(h, weight, padding=1), bias)
+        with comfy.ops.CastBiasWeightContext(conv3, h, offloadable=True) as (weight, bias):
+            return bias_relu_(F.conv2d(h, weight, padding=1), bias, x)
 
     def forward(self, latents, cond, mem):
         """latents [B,16,T,h,w] and their LQ frames cond [B,3,F,H,W] -> [B,3,F,H,W], about [0, 1].
@@ -62,7 +84,7 @@ class TinyDecoder(nn.Module):
                 past = mem[i] if mem[i] is not None else torch.zeros_like(xt)
                 # MemBlock inputs are fresh tensors that no later block writes to, so no copy is needed
                 mem[i] = xt
-                work.appendleft((block(xt, past), i + 1))
+                work.appendleft((self.memblock(block, xt, past), i + 1))
             elif isinstance(block, nn.Upsample):
                 grow = self.decoder[i + 1]
                 xt = block(grow(xt)).unflatten(0, (-1, grow.stride))

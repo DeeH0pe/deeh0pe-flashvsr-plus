@@ -111,7 +111,7 @@ class FlashVSRPlusLoader(io.ComfyNode):
                 io.Combo.Input("mode", options=list(MODES), default="turbo"),
                 io.Combo.Input("weights", options=["bf16", "int8"], default="bf16", tooltip="int8 uses models/FlashVSR_Plus/<mode>/dit_int8.safetensors (create it with convert_int8.py), about 1.4 GB less VRAM."),
                 io.Combo.Input("implementation", options=list(IMPLEMENTATIONS), default="auto", optional=True,
-                               tooltip="own: Triton sparse attention kernel. comfy: ComfyUI attention, several times slower. auto: own if Triton and a CUDA or ROCm GPU are available."),
+                               tooltip="own: Triton kernels for the sparse attention and the decoder. comfy: ComfyUI attention and plain decoder ops, several times slower. auto: own if Triton and a CUDA or ROCm GPU are available."),
             ],
             outputs=[FlashVSRPipe.Output(display_name="pipe")],
         )
@@ -155,7 +155,7 @@ class FlashVSRPlusLoader(io.ComfyNode):
 
         # MIOpen has Winograd convolutions for fp16 but not for bf16
         decoder_dtype = comfy.model_management.vae_dtype(load_device, [torch.float16, torch.bfloat16])
-        decoder = TinyDecoder().to(decoder_dtype)
+        decoder = TinyDecoder(use_triton).to(decoder_dtype)
         decoder_sd = {k: v.to(decoder_dtype) for k, v in comfy.utils.load_torch_file(decoder_path).items()}
         decoder_patcher = _patcher(decoder, decoder_sd, load_device, comfy.model_management.vae_offload_device(), "TCDecoder.ckpt")
 

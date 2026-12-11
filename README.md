@@ -30,6 +30,8 @@ It includes a Triton sparse attention kernel with RDNA4 tuning, and ComfyUI hand
 - 🐛 Fix tile blending on very narrow videos: with `dit_tiled` or `vae_tiled` on a clip thinner than one tile, tiles blended over less than the set overlap, now they blend over the full overlap.
 - 🐛 Fix an empty image batch: it failed with an unrelated tensor error after loading the model, now it stops right away with a clear message.
 - 🗑️ Remove the forced MIOpen switch: FlashVSR+ now follows ComfyUI's cuDNN/MIOpen setting; on AMD RX 7000/9000 set `COMFYUI_ENABLE_MIOPEN=1` for full speed.
+- ⚡ Info: decoding is about 10% faster with Triton.
+- ⚡ Info: the decoder's MemBlock convolutions skip the channel concat and apply bias, residual and ReLU in one Triton pass.
 ### 1.0.3
 
 - ✨ Update the Tiny Decoder to fp16: finer tone steps in bright areas, and ComfyUI's `--fp16-vae`, `--bf16-vae` and `--fp32-vae` flags now apply to it.

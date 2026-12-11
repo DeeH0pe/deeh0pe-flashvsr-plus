@@ -428,7 +428,7 @@ def test_decoder_matches_plain_layer_order(nodes):
     """Two chunks against every layer in checkpoint order, one frame at a time."""
     decoder_module = sys.modules["flashvsr_plus.models.decoder"]
     torch.manual_seed(0)
-    decoder = nodes.TinyDecoder()
+    decoder = nodes.TinyDecoder(False)
     for p in decoder.parameters():
         torch.nn.init.normal_(p, std=0.5 / max(p[0].numel(), 1) ** 0.5)
     latents, cond = torch.randn(1, 16, 3, 2, 2), torch.rand(1, 3, 9, 16, 16)
@@ -449,6 +449,25 @@ def test_decoder_matches_plain_layer_order(nodes):
         for a, b, start, stop, skip in ((0, 2, 0, 5, 3), (2, 3, 5, 9, 0)):
             chunk = latents[:, :, a:b], cond[:, :, start:stop]
             torch.testing.assert_close(decoder(*chunk, mem), plain(*chunk, plain_mem)[:, :, skip:], atol=1e-5, rtol=1e-4)
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="needs a CUDA or ROCm GPU")
+def test_decoder_triton_matches_plain_ops(nodes):
+    """The split-concat MemBlocks with the Triton bias/residual/ReLU pass against the plain blocks, two chunks."""
+    if sys.modules["flashvsr_plus.models.decoder"].bias_relu_ is None:
+        pytest.skip("needs Triton")
+    torch.manual_seed(0)
+    plain, fused = nodes.TinyDecoder(False), nodes.TinyDecoder(True)
+    for p in plain.parameters():
+        torch.nn.init.normal_(p, std=0.5 / max(p[0].numel(), 1) ** 0.5)
+    fused.load_state_dict(plain.state_dict())
+    plain, fused = plain.cuda(), fused.cuda()
+    latents, cond = torch.randn(1, 16, 3, 5, 7, device="cuda"), torch.rand(1, 3, 9, 40, 56, device="cuda")
+    mem, fused_mem = [None] * len(plain.decoder), [None] * len(plain.decoder)
+    with torch.inference_mode():
+        for a, b, start, stop in ((0, 2, 0, 5), (2, 3, 5, 9)):
+            chunk = latents[:, :, a:b], cond[:, :, start:stop]
+            torch.testing.assert_close(fused(*chunk, fused_mem), plain(*chunk, mem), atol=1e-4, rtol=1e-3)
 
 
 def test_color_correction_keeps_detail_of_generated(nodes):

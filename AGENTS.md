@@ -28,7 +28,7 @@ ComfyUI custom nodes for FlashVSR+. The ComfyUI repository's `AGENTS.md` also ap
 - Compare outputs against the previous version (bit-identical, or report max abs / PSNR).
 - Tests stay short: turbo bf16, tiles 128/24, `set_per_process_memory_fraction(0.65)`.
 - Never run GPU tests while ComfyUI is running.
-- Expect a slower first run after kernel changes (Triton compile); time the second run.
+- After kernel changes, time the second run (Triton compile).
 
 ## Nodes and example workflow
 
@@ -47,7 +47,7 @@ ComfyUI custom nodes for FlashVSR+. The ComfyUI repository's `AGENTS.md` also ap
 
 ## Changelog (`README.md`)
 
-- Only selected, user-relevant changes; one line each, emoji first (✨ new, ⚡ faster, 💾 less VRAM, 🐛 fix, 🗑️ removed), then a verb: `Fix`, `Add`, `Support`, `Remove` or `Update`; speed, VRAM and RAM entries start with `Info:` and come last in their version, each followed by one `Info:` line naming the technical change behind it; no legend in the README; no internals. Each entry says what changes for the user: what broke and how it behaves now, what a new input does, what a gain makes possible.
+- Only selected, user-relevant changes; at most one short line per fix, feature or removal (merge entries on the same topic), emoji first (✨ new, ⚡ faster, 💾 less VRAM, 🐛 fix, 🗑️ removed), then a verb: `Fix`, `Add`, `Support`, `Remove` or `Update`; speed, VRAM and RAM entries start with `Info:` and come last in their version, each followed by one `Info:` line naming the technical change behind it; no legend in the README; no internals. Each entry says what changes for the user: what broke and how it behaves now, what a new input does, what a gain makes possible.
 - Speed and VRAM changes as a rounded percentage only, no measured values or test setup.
 - No entries for changes to `.md` files.
 - Remove stale instructions and deprecated sections when behavior changes. No duplicate explanations, no empty categories.

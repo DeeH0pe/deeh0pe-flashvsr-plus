@@ -29,14 +29,11 @@ It includes a Triton sparse attention kernel with RDNA4 tuning, and ComfyUI hand
 - 🐛 Fix the example workflow missing from ComfyUI's Templates: it now appears there.
 - 🐛 Fix an empty image batch: it failed with an unrelated tensor error after loading the model, now it stops right away with a clear message.
 - 🗑️ Remove the forced MIOpen switch: FlashVSR+ now follows ComfyUI's cuDNN/MIOpen setting; on AMD RX 7000/9000 set `COMFYUI_ENABLE_MIOPEN=1` for full speed.
-- ⚡ Info: decoding is about 10% faster with Triton: the decoder applies bias, residual and ReLU in one pass and skips a channel concat.
+- ⚡ Info: about 10% faster decoding: bias, residual and ReLU fused in the decoder.
 ### 1.0.3
 
 - ✨ Update the Tiny Decoder to fp16: finer tone steps in bright areas, and ComfyUI's `--fp16-vae`, `--bf16-vae` and `--fp32-vae` flags now apply to it.
-- ⚡ Info: about 35% faster per run: Winograd decoder convolutions on AMD, an fp16 LQ projection, and upscale and color correction on the GPU.
-- 💾 Info: about 25% less peak VRAM with 128 px tiles: weights in bf16 and fp16 instead of float32.
-- 💾 Info: about 40% less peak RAM for the video frames, up to 75% with `temporal_compression` 1 or color correction: decoded chunks go straight into the output.
-- 💾 Info: large resolutions need less VRAM without `dit_tiled`, output unchanged: the DiT's temporal cache moves to RAM when VRAM is short, up to 60% total RAM use.
+- ⚡ Info: about 35% faster, 25% less VRAM, 40% less RAM: Winograd decoder, bf16/fp16 weights.
 
 ### 1.0.2
 
@@ -45,7 +42,7 @@ It includes a Triton sparse attention kernel with RDNA4 tuning, and ComfyUI hand
 - 🐛 Fix the error for missing int8 weights: it now says to run the mode once with `bf16` and gives the path to `convert_int8.py`.
 - 🐛 Fix the example workflow loading wrong values (`seed`, `dit_tiled` and later inputs) when the frontend restores widget values by name.
 - 🐛 Fix decoder tile blending at scales such as 1.5 or 2.5: the blend now covers exactly the tile overlap, and the console shows the overlap that is actually used.
-- 💾 Info: about 50% less peak system RAM: the upscaled input frames are stored once in bf16 and fetched per 16-frame chunk.
+- 💾 Info: about 50% less peak RAM: input frames stored once in bf16, fetched per chunk.
 
 ### 1.0.1
 
@@ -54,8 +51,7 @@ It includes a Triton sparse attention kernel with RDNA4 tuning, and ComfyUI hand
 - 🗑️ Remove the `einops` requirement: one package less to install.
 - 🐛 Fix blank areas and huge tile counts with large tile overlaps: the overlap is now capped at half a tile.
 - 🐛 Fix the missing `control after generate` option on `seed`: the seed can now be randomized or incremented per run.
-- 💾 Info: about 30% less peak VRAM: the Tiny Decoder runs its full-resolution layers two frames at a time and keeps less temporal memory.
-- ⚡ Info: about 18% faster per run: the Tiny Decoder runs its per-frame layers on whole frame groups.
+- ⚡ Info: about 18% faster and 30% less VRAM: the Tiny Decoder batches its per-frame layers.
 
 ### 1.0.0
 

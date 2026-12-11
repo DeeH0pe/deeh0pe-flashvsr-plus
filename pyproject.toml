@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "deeh0pe-flashvsr-plus"
-version = "1.0.3"
+version = "1.0.4"
 description = "An independent ComfyUI integration for FlashVSR+ with inference optimizations for AMD ROCm."
 readme = "README.md"
 license = {file = "LICENSE"}

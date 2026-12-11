@@ -21,43 +21,43 @@ It includes a Triton sparse attention kernel with RDNA4 tuning, and ComfyUI hand
 
 ### 1.0.4
 
-- 🐛 Fix tile blending: hard tile borders near the video edges and on very narrow clips now blend smoothly over the full overlap.
-- 🐛 Fix the int8 conversion with `--models-directory`: the command from the error message converted the wrong folder and broke on paths with spaces, now it converts the folder the loader reads.
-- 🐛 Fix Apple MPS and Intel XPU: the run failed at the first chunk because these devices have no float64, now it runs.
-- 🐛 Fix incomplete int8 files: a missing layer weight was accepted and crashed during the run, now loading stops with an error naming the layer.
-- 🐛 Fix cancelling during color correction: the remaining frames were still processed, now the run stops right away.
-- 🐛 Fix the example workflow missing from ComfyUI's Templates: it now appears there.
-- 🐛 Fix an empty image batch: it failed with an unrelated tensor error after loading the model, now it stops right away with a clear message.
-- 🗑️ Remove the forced MIOpen switch: FlashVSR+ now follows ComfyUI's cuDNN/MIOpen setting; on AMD RX 7000/9000 set `COMFYUI_ENABLE_MIOPEN=1` for full speed.
+- 🐛 Fix hard tile borders at video edges and on narrow clips.
+- 🐛 Fix int8 conversion with `--models-directory` converting the wrong folder.
+- 🐛 Fix Apple MPS and Intel XPU failing at the first chunk.
+- 🐛 Fix incomplete int8 files crashing mid-run: loading now names the missing layer.
+- 🐛 Fix cancelling during color correction.
+- 🐛 Fix the example workflow missing from ComfyUI's Templates.
+- 🐛 Fix an empty image batch failing with an unrelated tensor error.
+- 🗑️ Remove the forced MIOpen switch: on AMD RX 7000/9000 set `COMFYUI_ENABLE_MIOPEN=1`.
 - ⚡ Update the Tiny Decoder: with Triton, bias, residual and ReLU run in one fused pass.
 - ⚡ Info: about 10% faster decoding.
 
 ### 1.0.3
 
-- ✨ Update the Tiny Decoder to fp16: finer tone steps in bright areas, and ComfyUI's `--fp16-vae`, `--bf16-vae` and `--fp32-vae` flags now apply to it.
+- ✨ Update the Tiny Decoder to fp16: finer highlights; ComfyUI's `--*-vae` flags apply.
 - ⚡ Info: about 35% faster, 25% less VRAM, 40% less RAM: Winograd decoder, bf16/fp16 weights.
 
 ### 1.0.2
 
-- 🐛 Fix RGBA input such as PNG sequences with transparency: it failed with a channel error, now the alpha channel is ignored.
-- 🐛 Fix `implementation = auto` without a CUDA or ROCm GPU: it picked the Triton kernel and crashed, now it uses ComfyUI attention.
-- 🐛 Fix the error for missing int8 weights: it now says to run the mode once with `bf16` and gives the path to `convert_int8.py`.
-- 🐛 Fix the example workflow loading wrong values (`seed`, `dit_tiled` and later inputs) when the frontend restores widget values by name.
-- 🐛 Fix decoder tile blending at scales such as 1.5 or 2.5: the blend now covers exactly the tile overlap, and the console shows the overlap that is actually used.
+- 🐛 Fix RGBA input such as PNGs with transparency failing with a channel error.
+- 🐛 Fix `implementation = auto` crashing without a CUDA or ROCm GPU.
+- 🐛 Fix the missing int8 weights error: it now gives the path to `convert_int8.py`.
+- 🐛 Fix the example workflow loading wrong values when widgets restore by name.
+- 🐛 Fix decoder tile blending at scales such as 1.5 or 2.5.
 - 💾 Info: about 50% less peak RAM: input frames stored once in bf16, fetched per chunk.
 
 ### 1.0.1
 
-- ✨ Support ComfyUI model management: FlashVSR+ is loaded, offloaded and freed like any other ComfyUI model, DynamicVRAM included, so it shares VRAM with the rest of the workflow.
-- ✨ Add loader input `implementation` to choose the attention backend: `own` is the fast Triton kernel, `comfy` uses ComfyUI attention (several times slower, no Triton needed), `auto` picks `own` when possible.
-- 🗑️ Remove the `einops` requirement: one package less to install.
-- 🐛 Fix blank areas and huge tile counts with large tile overlaps: the overlap is now capped at half a tile.
-- 🐛 Fix the missing `control after generate` option on `seed`: the seed can now be randomized or incremented per run.
+- ✨ Support ComfyUI model management: loading, offloading and DynamicVRAM as usual.
+- ✨ Add loader input `implementation`: `own` Triton kernel, `comfy` ComfyUI attention.
+- 🗑️ Remove the `einops` requirement.
+- 🐛 Fix blank areas with large tile overlaps: overlap is capped at half a tile.
+- 🐛 Fix the missing `control after generate` option on `seed`.
 - ⚡ Info: about 18% faster and 30% less VRAM: the Tiny Decoder batches its per-frame layers.
 
 ### 1.0.0
 
-- ✨ Add FlashVSR+ Loader and Upscale nodes: one-step video upscaling with spatial tiling, optional int8 DiT weights and ROCm support on Windows.
+- ✨ Add FlashVSR+ Loader and Upscale nodes: one-step tiled video upscaling, int8, ROCm.
 
 ## Requirements
 

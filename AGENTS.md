@@ -1,42 +1,59 @@
 # AGENTS.md
 
-ComfyUI custom nodes for FlashVSR+ video upscaling: Loader and Upscale nodes in `nodes.py`, the DiT, sparse attention and Tiny Decoder in `models/`, frame handling in `video.py`.
+ComfyUI custom nodes for FlashVSR+. The ComfyUI repository's `AGENTS.md` also applies.
 
-Follow the ComfyUI [`AGENTS.md`](../../AGENTS.md) (`ComfyUI/AGENTS.md`) as the base rules. This file adds only what is specific to FlashVSR+.
+## Target
 
-## Code growth
+- Optimize for Windows + AMD ROCm (HIP, gfx1201) first. NVIDIA and Linux must keep working; do not tune for them.
+- Serial execution only. No parallel decoder, batched DiT tiles or multi-stream paths.
 
-- Put new logic in the file that owns the concept (`nodes.py`, `models/`, `video.py`, `convert_int8.py`). Add a module only when none owns it.
-- A change should keep the line count flat or lower. A net increase needs a user-visible reason.
-- Copy ComfyUI code only to optimize it. Name the source function and keep the math. Delete the copy when it no longer wins.
-- Do not look up upstream FlashVSR code unless the user asks for it.
-- One fast path plus at most one fallback per operation. Remove a path once measurements show it never wins.
+## Layout
 
-## Platform
+- `nodes.py`: Loader and Upscale nodes, tiling, VRAM estimates (`_dit_memory`, `_decoder_memory`).
+- `video.py`: frame expansion/merge, color correction.
+- `models/`: DiT, sparse mask, Triton kernel (`triton_attention.py`), Tiny Decoder.
+- `convert_int8.py`: bf16 → int8 ConvRot DiT conversion.
 
-- Tune for Windows with AMD ROCm on gfx1201 (RX 9070 XT). Keep NVIDIA, Linux, CPU, MPS and XPU running.
+## Memory and models
 
-## Models and memory
+- ComfyUI owns loading, offloading and VRAM policy (`CoreModelPatcher`, `load_models_gpu`, DynamicVRAM). No own offload, pinning, `empty_cache`, OOM retry or persistent caches.
+- Per-run state (LQ caches, K/V caches, decoder memory) is created per call and passed explicitly.
+- Recalibrate `_dit_memory` / `_decoder_memory` when a change moves the measured peak.
+- `implementation`: `own` = Triton kernel, `comfy` = ComfyUI attention. Keep both paths working.
+- Do not apply `ck.rms_rope`: QK RMSNorm here spans the full 1536 dim, not per head.
 
-- ComfyUI loads, offloads and frees both models through `CoreModelPatcher` and `load_models_gpu`, DynamicVRAM included. The one local placement decision is the DiT K/V cache, which moves to RAM within `CACHE_RAM_LIMIT` when VRAM is short.
-- Per-run state (LQ frames, K/V caches, decoder memory) lives for one `execute` call and is passed explicitly.
-- `_dit_memory`, `_decoder_memory` and `_frame_memory` in `nodes.py` are measured on gfx1201; re-measure them when a change moves the peak.
-- `implementation` selects attention: `own` is the Triton kernel in `models/triton_attention.py`, `comfy` is ComfyUI attention, `auto` picks `own` when Triton and a CUDA/ROCm GPU are present. Keep `own` and `comfy` working; add no third attention path.
-- QK RMSNorm spans the full 1536-dim hidden state, so both paths keep `operations.RMSNorm`; per-head `ck.rms_rope` does not match it.
-- Keep `convert_int8.py` and the int8 loading path in step.
+## Performance work
 
-## Nodes
+- Keep a change only if measured faster or leaner; record dead ends in the commit body.
+- Compare outputs against the previous version (bit-identical, or report max abs / PSNR).
+- Tests stay short: turbo bf16, tiles 128/24, `set_per_process_memory_fraction(0.65)`.
+- Never run GPU tests while ComfyUI is running.
+- Expect a slower first run after kernel changes (Triton compile); time the second run.
 
-- A change to node inputs, outputs, defaults or names updates `example_workflows/flashvsr_plus_example_workflow.json` and the README node tables in the same commit.
+## Nodes and example workflow
 
-## Tests
+- Any change to node inputs, outputs, defaults or names updates `example_workflows/flashvsr_plus_example_workflow.json` in the same commit.
+- New inputs get defaults; keep existing workflows loading.
 
-- Run `python -m pytest custom_nodes/FlashVSR_Plus/tests` from the ComfyUI root with the ComfyUI venv.
-- Fix bugs test-first: add a test to `tests/test_regressions.py` that fails for the bug, then make it pass. No test-only hooks in production code.
-- Run GPU workloads only while ComfyUI is stopped.
+## Commits
+
+- English. Subject: one short line; release commits follow the history pattern.
+- One commit per logically distinct change; all files of one fix in one commit.
+- Body sections, in order:
+  - `## Problem`: one terse bullet per finding; docs/metadata drift counts.
+  - `## Fix`: one bullet per change, mirroring the Problem order.
+  - `## Summary`: files changed, new tests + pass count, API/behavior impact ("none" if none).
+- Docs/metadata-only commits need no body sections.
+
+## Changelog (`README.md`)
+
+- Only selected, user-relevant changes; one line each, emoji first (✨ new, ⚡ faster, 💾 less VRAM, 🐛 fix, 🗑️ removed), then a verb: `Fix`, `Add`, `Support`, `Remove` or `Update`; speed, VRAM and RAM entries start with `Info:` and come last in their version, each followed by one `Info:` line naming the technical change behind it; no legend in the README; no internals. Each entry says what changes for the user: what broke and how it behaves now, what a new input does, what a gain makes possible.
+- Speed and VRAM changes as a rounded percentage only, no measured values or test setup.
+- No entries for changes to `.md` files.
+- Remove stale instructions and deprecated sections when behavior changes. No duplicate explanations, no empty categories.
 
 ## Size limits
 
-- This file: at most 580 words, under 150 lines. Replace, never append.
+- This file: 335–535 words, under 150 lines. Replace, never append.
 - `README.md`: at most 1000 words, the `## Changelog` section not counted; no dev docs, history or personal paths.
 - Verify with `wc -w -l AGENTS.md` and `awk '/^## /{c=($0=="## Changelog")} !c' README.md | wc -w`.

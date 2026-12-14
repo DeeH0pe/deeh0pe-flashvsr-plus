@@ -9,6 +9,11 @@ description = "An independent ComfyUI integration for FlashVSR+ with inference o
 readme = "README.md"
 license = {file = "LICENSE"}
 requires-python = ">=3.10"
+classifiers = [
+    "Operating System :: OS Independent",
+    "Environment :: GPU :: AMD ROCm",
+    "Environment :: GPU :: NVIDIA CUDA",
+]
 
 # torch, numpy, Pillow, safetensors and tqdm come from ComfyUI and are not listed,
 # so installing this never replaces the user's PyTorch build.
@@ -16,6 +21,7 @@ dependencies = ["huggingface_hub"]
 
 [project.urls]
 Repository = "https://github.com/DeeH0pe/deeh0pe-flashvsr-plus"
+"Bug Tracker" = "https://github.com/DeeH0pe/deeh0pe-flashvsr-plus/issues"
 
 [tool.comfy]
 PublisherId = "deeh0pe"

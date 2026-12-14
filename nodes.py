@@ -186,7 +186,7 @@ class _LQFrames:
         frames = {}
         for i in indices:
             if i not in frames:
-                frames[i] = _upscale(self.images[i:i + 1].to(self.device), *self.size)[..., self.region[0], self.region[1]].to(self.dtype, copy=True)
+                frames[i] = _upscale(self.images[i:i + 1].to(self.device, non_blocking=comfy.model_management.device_supports_non_blocking(self.device)), *self.size)[..., self.region[0], self.region[1]].to(self.dtype, copy=True)
         return torch.cat([frames[i] for i in indices], dim=2)
 
 
@@ -224,6 +224,17 @@ def _kv_caches(dit_patcher, batch, height, width, device, dtype):
     return caches
 
 
+def _async_copies(device):
+    return comfy.model_management.is_device_cuda(device) and comfy.model_management.device_supports_non_blocking(device)
+
+
+def _pin(tensor):
+    """Pins tensor only if it fits in ComfyUI's free pin budget, so no model pins are evicted for it."""
+    if comfy.model_management.TOTAL_PINNED_MEMORY + tensor.nbytes > comfy.model_management.MAX_PINNED_MEMORY:
+        return False
+    return comfy.model_management.pin_memory(tensor, evict_active=False)
+
+
 def _denoise(dit_patcher, lq, timeline, noise, prompt, cache_text_context, step, device, dtype):
     """One-step stream denoise of one LQ tile, returns the latents on the CPU.
     timeline maps every model frame to its frame in lq."""
@@ -239,21 +250,27 @@ def _denoise(dit_patcher, lq, timeline, noise, prompt, cache_text_context, step,
     lq_state = [None, None]
     dit.LQ_proj_in.stream_forward(lq.gather(timeline[:1]), lq_state)
     caches = _kv_caches(dit_patcher, batch, lq.shape[-2], lq.shape[-1], device, dtype)
-    out = []
+    # noise and outputs chunk by chunk in pinned buffers: the copies run while the GPU works and the VRAM does not grow with the clip
+    noise = noise.unflatten(2, (chunks, CHUNK_LATENTS)).movedim(2, 0).contiguous()
+    out = torch.empty(noise.shape, dtype=dtype)
+    pinned = [tensor for tensor in (noise, out) if _pin(tensor)] if _async_copies(device) else []
+    non_blocking = len(pinned) == 2
     try:
         for i in range(chunks):
             conditions = dit.LQ_proj_in.stream_forward(lq.gather(timeline[1 + i * CHUNK_FRAMES:1 + (i + 1) * CHUNK_FRAMES]), lq_state)
-            x = noise[:, :, i * CHUNK_LATENTS:(i + 1) * CHUNK_LATENTS].to(device, dtype)
+            x = noise[i].to(device, dtype, non_blocking=non_blocking)
             prediction = dit.forward_stream(x, timestep, context_kv if cache_text_context else dit.context_kv(context), conditions, i, caches, topk,
                                             write_cache=i < chunks - 1, prefetch=dit_patcher.is_dynamic())
-            out.append((x - prediction).cpu())
+            out[i].copy_(x - prediction, non_blocking=non_blocking)
             step()
     finally:
         # an interrupted chunk can still be copying to the pinned buffers
         comfy.model_management.synchronize()
         for cache in caches:
             cache.release()
-    return torch.cat(out, dim=2)
+        for tensor in pinned:
+            comfy.model_management.unpin_memory(tensor)
+    return out.movedim(0, 2).flatten(2, 3)
 
 
 def _decode(decoder, latents, lq, timeline, repeat, device, dtype):
@@ -382,38 +399,62 @@ class FlashVSRPlusUpscale(io.ComfyNode):
         mask = create_feather_mask(tile_h, tile_w, dit_overlap if len(dit_tiles) > 1 else 0)
         # model frame t shows padded frame 0 or 1 + (t - 1) // repeat, every padded frame past the clip shows its last frame
         timeline = [min(0 if t == 0 else 1 + (t - 1) // repeat, frames - 1) for t in range(1 + chunks * CHUNK_FRAMES)]
-        for x1, y1, x2, y2 in dit_tiles:
-            tile = _denoise(pipe["dit"], lq.crop(slice(y1 * down, y2 * down), slice(x1 * down, x2 * down)), timeline, noise[..., y1:y2, x1:x2], pipe["prompt"], cache_text_context, step, device, dtype)
-            latents[..., y1:y2, x1:x2] += tile.float() * mask
-            weight[y1:y2, x1:x2] += mask
-        # the DiT runs whole chunks, the latents after the clip's last frame are not decoded
-        latents = (latents / weight)[:, :, :1 + math.ceil((frames - 1) * repeat / TEMPORAL_DOWNSAMPLE)].to(decoder_dtype)
-        del noise
-
-        vae_h, vae_w = vae_tiles[0][3] - vae_tiles[0][1], vae_tiles[0][2] - vae_tiles[0][0]
-        with comfy.model_prefetch.pause_malloc_graph():
-            comfy.model_management.load_models_gpu([pipe["decoder"]], memory_required=max(_decoder_memory(vae_h * down, vae_w * down, decoder_dtype), _frame_memory(out_h, out_w) if color_correction else 0))
-        # tiles are blended straight into the output, their masks are normalized so the weights of every pixel sum to 1
         out = torch.zeros(frames, out_h, out_w, 3, device=comfy.model_management.intermediate_device())
-        mask = create_feather_mask(vae_h * down, vae_w * down, vae_overlap * down if len(vae_tiles) > 1 else 0)
-        weight = torch.zeros(lq.shape[-2], lq.shape[-1])
-        for x1, y1, x2, y2 in vae_tiles:
-            weight[y1 * down:y2 * down, x1 * down:x2 * down] += mask
-        for x1, y1, x2, y2 in vae_tiles:
-            region = (slice(y1 * down, y2 * down), slice(x1 * down, x2 * down))
-            target = out[:, region[0], region[1]]
-            tile_h, tile_w = target.shape[1:3]
-            # nothing to decode for tiles that only cover the padding
-            if tile_h == 0 or tile_w == 0:
-                continue
-            tile_mask = (mask / weight[region])[:tile_h, :tile_w].to(device)
-            for start, chunk in _decode(pipe["decoder"].model, latents[..., y1:y2, x1:x2], lq.crop(*region), timeline, repeat, device, decoder_dtype):
-                chunk = chunk[0, :, :frames - start, :tile_h, :tile_w]
-                if len(vae_tiles) == 1:
-                    target[start:start + chunk.shape[1]] = chunk.movedim(0, -1)
-                else:
-                    target[start:start + chunk.shape[1]] += (chunk * tile_mask).movedim(0, -1).to(out.device)
-                del chunk
+        # pinned input frames and decoder output buffers let the copies run while the GPU works, a blocking copy stalls it and its clocks drop
+        async_copies = _async_copies(device) and comfy.model_management.is_device_cpu(out.device)
+        pinned = [images] if async_copies and _pin(images) else []
+        try:
+            for x1, y1, x2, y2 in dit_tiles:
+                tile = _denoise(pipe["dit"], lq.crop(slice(y1 * down, y2 * down), slice(x1 * down, x2 * down)), timeline, noise[..., y1:y2, x1:x2], pipe["prompt"], cache_text_context, step, device, dtype)
+                latents[..., y1:y2, x1:x2] += tile.float() * mask
+                weight[y1:y2, x1:x2] += mask
+            # the DiT runs whole chunks, the latents after the clip's last frame are not decoded
+            latents = (latents / weight)[:, :, :1 + math.ceil((frames - 1) * repeat / TEMPORAL_DOWNSAMPLE)].to(decoder_dtype)
+            del noise
+
+            vae_h, vae_w = vae_tiles[0][3] - vae_tiles[0][1], vae_tiles[0][2] - vae_tiles[0][0]
+            with comfy.model_prefetch.pause_malloc_graph():
+                comfy.model_management.load_models_gpu([pipe["decoder"]], memory_required=max(_decoder_memory(vae_h * down, vae_w * down, decoder_dtype), _frame_memory(out_h, out_w) if color_correction else 0))
+            # decoded chunks go to two pinned buffers in turn and are blended one chunk later, so the GPU decodes the next chunk while the CPU blends
+            staging = []
+            if async_copies:
+                staging = [torch.empty(CHUNK_FRAMES // repeat * vae_h * down * vae_w * down * 3) for _ in range(2)]
+                staging = [buffer for buffer in staging if _pin(buffer)]
+                pinned += staging
+            # tiles are blended straight into the output, their masks are normalized so the weights of every pixel sum to 1
+            mask = create_feather_mask(vae_h * down, vae_w * down, vae_overlap * down if len(vae_tiles) > 1 else 0)
+            weight = torch.zeros(lq.shape[-2], lq.shape[-1])
+            for x1, y1, x2, y2 in vae_tiles:
+                weight[y1 * down:y2 * down, x1 * down:x2 * down] += mask
+            for x1, y1, x2, y2 in vae_tiles:
+                region = (slice(y1 * down, y2 * down), slice(x1 * down, x2 * down))
+                target = out[:, region[0], region[1]]
+                tile_h, tile_w = target.shape[1:3]
+                # nothing to decode for tiles that only cover the padding
+                if tile_h == 0 or tile_w == 0:
+                    continue
+                tile_mask = (mask / weight[region])[:tile_h, :tile_w].to(device)
+                pending = None
+                for i, (start, chunk) in enumerate(_decode(pipe["decoder"].model, latents[..., y1:y2, x1:x2], lq.crop(*region), timeline, repeat, device, decoder_dtype)):
+                    chunk = chunk[0, :, :frames - start, :tile_h, :tile_w]
+                    chunk = (chunk if len(vae_tiles) == 1 else chunk * tile_mask).movedim(0, -1)
+                    if len(staging) == 2:
+                        staged = staging[i % 2][:chunk.numel()].view(chunk.shape)
+                        staged.copy_(chunk, non_blocking=True)
+                        copied = torch.cuda.Event()
+                        copied.record()
+                    else:
+                        staged, copied = chunk.to(out.device), None
+                    if pending is not None:
+                        _blend(target, *pending)
+                    pending = (start, staged, copied)
+                    del chunk
+                _blend(target, *pending)
+        finally:
+            # an interrupted chunk can still be copying from or to a pinned buffer
+            comfy.model_management.synchronize()
+            for tensor in pinned:
+                comfy.model_management.unpin_memory(tensor)
         del lq, latents
 
         if color_correction:
@@ -424,6 +465,12 @@ class FlashVSRPlusUpscale(io.ComfyNode):
         else:
             out.clamp_(0.0, 1.0)
         return io.NodeOutput(out)
+
+
+def _blend(target, start, chunk, copied):
+    if copied is not None:
+        copied.synchronize()
+    target[start:start + chunk.shape[0]] += chunk
 
 
 def _tiling_info(enabled, tiles, down, overlap):

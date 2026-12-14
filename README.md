@@ -30,7 +30,8 @@ It includes a Triton sparse attention kernel with RDNA4 tuning, and ComfyUI hand
 - 🐛 Fix an empty image batch failing with an unrelated tensor error.
 - 🗑️ Remove the forced MIOpen switch: on AMD RX 7000/9000 set `COMFYUI_ENABLE_MIOPEN=1`.
 - ⚡ Update the Tiny Decoder: with Triton, bias, residual and ReLU run in one fused pass.
-- ⚡ Info: about 10% faster decoding.
+- ⚡ Update CPU/GPU frame copies to run while the GPU works instead of stalling it.
+- ⚡ Info: about 10% faster decoding, about 7% faster overall.
 
 ### 1.0.3
 

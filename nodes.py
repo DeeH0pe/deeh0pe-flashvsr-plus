@@ -437,21 +437,24 @@ class FlashVSRPlusUpscale(io.ComfyNode):
                     continue
                 tile_mask = (mask / weight[region])[:tile_h, :tile_w].to(device)
                 pending = None
-                for i, (start, chunk) in enumerate(_decode(pipe["decoder"].model, latents[..., y1:y2, x1:x2], lq.crop(*region), timeline, repeat, device, decoder_dtype)):
+                # no enumerate: its reused result tuple would keep the previous chunk alive while the next one is decoded
+                for start, chunk in _decode(pipe["decoder"].model, latents[..., y1:y2, x1:x2], lq.crop(*region), timeline, repeat, device, decoder_dtype):
                     chunk = chunk[0, :, :frames - start, :tile_h, :tile_w]
                     chunk = (chunk if len(vae_tiles) == 1 else chunk * tile_mask).movedim(0, -1)
-                    if len(staging) == 2:
-                        staged = staging[i % 2][:chunk.numel()].view(chunk.shape)
+                    if len(staging) < 2:
+                        _blend(target, start, chunk.to(out.device), None)
+                    else:
+                        staging.reverse()
+                        staged = staging[0][:chunk.numel()].view(chunk.shape)
                         staged.copy_(chunk, non_blocking=True)
                         copied = torch.cuda.Event()
                         copied.record()
-                    else:
-                        staged, copied = chunk.to(out.device), None
-                    if pending is not None:
-                        _blend(target, *pending)
-                    pending = (start, staged, copied)
+                        if pending is not None:
+                            _blend(target, *pending)
+                        pending = (start, staged, copied)
                     del chunk
-                _blend(target, *pending)
+                if pending is not None:
+                    _blend(target, *pending)
         finally:
             # an interrupted chunk can still be copying from or to a pinned buffer
             comfy.model_management.synchronize()

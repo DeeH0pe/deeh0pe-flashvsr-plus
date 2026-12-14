@@ -29,6 +29,7 @@ It includes a Triton sparse attention kernel with RDNA4 tuning, and ComfyUI hand
 - 🐛 Fix the example workflow missing from ComfyUI's Templates.
 - 🐛 Fix an empty image batch failing with an unrelated tensor error.
 - 🐛 Fix Save Video failing on odd output sizes such as x2.5.
+- 🐛 Fix the previous decoded chunk staying in VRAM while the next one decodes.
 - 🗑️ Remove the forced MIOpen switch: on AMD RX 7000/9000 set `COMFYUI_ENABLE_MIOPEN=1`.
 - ⚡ Update the Tiny Decoder: with Triton, bias, residual and ReLU run in one fused pass.
 - ⚡ Update CPU/GPU frame copies to run while the GPU works instead of stalling it.

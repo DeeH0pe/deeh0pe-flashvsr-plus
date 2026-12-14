@@ -12,7 +12,7 @@ It includes a Triton sparse attention kernel with RDNA4 tuning, and ComfyUI hand
 
 - Tuned for AMD ROCm on Windows.
 - ComfyUI model management, including DynamicVRAM.
-- Memory-saving frame handling: input frames are upscaled on the GPU in 16-frame chunks and not stored, so longer clips fit in RAM.
+- Memory-saving frame handling: input frames are upscaled on the GPU in 16-frame chunks, so longer clips fit in RAM.
 - Triton sparse attention kernel, with ComfyUI attention as fallback.
 - Spatial tiling, set separately for the DiT and the decoder.
 - Optional int8 DiT weights.
@@ -24,7 +24,7 @@ It includes a Triton sparse attention kernel with RDNA4 tuning, and ComfyUI hand
 - 🐛 Fix hard tile borders at video edges and on narrow clips.
 - 🐛 Fix int8 conversion with `--models-directory` converting the wrong folder.
 - 🐛 Fix Apple MPS and Intel XPU failing at the first chunk.
-- 🐛 Fix incomplete int8 files crashing mid-run: loading now names the missing layer.
+- 🐛 Fix incomplete int8 files crashing mid-run.
 - 🐛 Fix cancelling during color correction.
 - 🐛 Fix the example workflow missing from ComfyUI's Templates.
 - 🐛 Fix an empty image batch failing with an unrelated tensor error.
@@ -42,17 +42,17 @@ It includes a Triton sparse attention kernel with RDNA4 tuning, and ComfyUI hand
 
 - 🐛 Fix RGBA input such as PNGs with transparency failing with a channel error.
 - 🐛 Fix `implementation = auto` crashing without a CUDA or ROCm GPU.
-- 🐛 Fix the missing int8 weights error: it now gives the path to `convert_int8.py`.
+- 🐛 Fix the missing int8 weights error.
 - 🐛 Fix the example workflow loading wrong values when widgets restore by name.
-- 🐛 Fix decoder tile blending at scales such as 1.5 or 2.5.
+- 🐛 Fix decoder tile blending at fractional scales.
 - 💾 Info: about 50% less peak RAM: input frames stored once in bf16, fetched per chunk.
 
 ### 1.0.1
 
-- ✨ Support ComfyUI model management: loading, offloading and DynamicVRAM as usual.
+- ✨ Support ComfyUI model management: loading, offloading and DynamicVRAM.
 - ✨ Add loader input `implementation`: `own` Triton kernel, `comfy` ComfyUI attention.
 - 🗑️ Remove the `einops` requirement.
-- 🐛 Fix blank areas with large tile overlaps: overlap is capped at half a tile.
+- 🐛 Fix blank areas with large tile overlaps.
 - 🐛 Fix the missing `control after generate` option on `seed`.
 - ⚡ Info: about 18% faster and 30% less VRAM: the Tiny Decoder batches its per-frame layers.
 

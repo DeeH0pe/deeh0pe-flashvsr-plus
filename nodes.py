@@ -341,6 +341,8 @@ class FlashVSRPlusUpscale(io.ComfyNode):
         if frames == 0:
             raise ValueError("FlashVSR+ needs at least one input frame")
         out_h, out_w = round(height * scale), round(width * scale)
+        # rounded up to even, video encoders such as libx264 (yuv420) fail on odd sizes
+        out_h, out_w = out_h + out_h % 2, out_w + out_w % 2
         device = comfy.model_management.get_torch_device()
         dtype, lq_dtype, decoder_dtype = pipe["dtype"], pipe["lq_dtype"], pipe["decoder_dtype"]
         down = SPATIAL_DOWNSAMPLE

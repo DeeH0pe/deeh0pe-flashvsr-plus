@@ -127,6 +127,17 @@ def test_output_frames_follow_input(nodes, monkeypatch, compression, vae_tiled):
     torch.testing.assert_close(out, images, atol=1e-2, rtol=0)
 
 
+def test_output_size_is_even(nodes, monkeypatch):
+    # video encoders such as libx264 (yuv420) fail on odd sizes, e.g. 518 x2.5 = 1295
+    monkeypatch.setattr(comfy.model_management, "get_torch_device", lambda: torch.device("cpu"))
+    monkeypatch.setattr(comfy.model_management, "load_models_gpu", lambda *args, **kwargs: None)
+    monkeypatch.setattr(nodes, "_denoise", lambda dit_patcher, lq, timeline, noise, *args: torch.zeros(noise.shape))
+    pipe = {"mode": "turbo", "weights": "bf16", "dit": SimpleNamespace(model=None), "decoder": SimpleNamespace(model=LQDecoder()),
+            "prompt": torch.zeros(1, 4096), "dtype": torch.bfloat16, "lq_dtype": torch.float16, "decoder_dtype": torch.float32}
+    out = nodes.FlashVSRPlusUpscale.execute(pipe, torch.rand(5, 7, 9, 3), 1.0, "4", False, 1).result[0]
+    assert out.shape == (5, 8, 10, 3)
+
+
 def test_example_workflow_named_values():
     with open(os.path.join(os.path.dirname(os.path.dirname(__file__)), "example_workflows", "flashvsr_plus_example_workflow.json"), encoding="utf-8") as f:
         workflow = json.load(f)

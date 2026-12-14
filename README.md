@@ -28,6 +28,7 @@ It includes a Triton sparse attention kernel with RDNA4 tuning, and ComfyUI hand
 - 🐛 Fix cancelling during color correction.
 - 🐛 Fix the example workflow missing from ComfyUI's Templates.
 - 🐛 Fix an empty image batch failing with an unrelated tensor error.
+- 🐛 Fix Save Video failing on odd output sizes such as x2.5.
 - 🗑️ Remove the forced MIOpen switch: on AMD RX 7000/9000 set `COMFYUI_ENABLE_MIOPEN=1`.
 - ⚡ Update the Tiny Decoder: with Triton, bias, residual and ReLU run in one fused pass.
 - ⚡ Update CPU/GPU frame copies to run while the GPU works instead of stalling it.
@@ -111,7 +112,7 @@ With `--models-directory`, add the `FlashVSR_Plus` folder as a second argument; 
 
 | Input | Default | Description |
 |---|---:|---|
-| `scale` | `4.0` | Upscale factor. |
+| `scale` | `4.0` | Upscale factor; odd output sizes are rounded up to even. |
 | `temporal_compression` | `4` | Lower to `2` or `1` for large motion. Slower. |
 | `color_correction` | off | Matches low-frequency color to the input. |
 | `seed` | `1` | Noise seed. |

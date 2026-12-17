@@ -83,7 +83,7 @@ def test_int8_message_command_reads_the_models_folder(nodes, monkeypatch, tmp_pa
 
 
 def test_rgba_input(nodes, monkeypatch):
-    def fake_denoise(dit_patcher, lq, timeline, noise, prompt, cache_text_context, step, device, dtype):
+    def fake_denoise(dit_patcher, lq, timeline, noise, prompt, cache_text_context, step, device, dtype, ram_share):
         assert lq.shape[1] == 3
         return torch.zeros(noise.shape, dtype=dtype)
 
@@ -113,7 +113,7 @@ class LQDecoder:
 @pytest.mark.parametrize("vae_tiled", [False, True])
 @pytest.mark.parametrize("compression", ["1", "2", "4"])
 def test_output_frames_follow_input(nodes, monkeypatch, compression, vae_tiled):
-    def fake_denoise(dit_patcher, lq, timeline, noise, prompt, cache_text_context, step, device, dtype):
+    def fake_denoise(dit_patcher, lq, timeline, noise, prompt, cache_text_context, step, device, dtype, ram_share):
         return torch.zeros(noise.shape, dtype=dtype)
 
     monkeypatch.setattr(comfy.model_management, "get_torch_device", lambda: torch.device("cpu"))
@@ -154,7 +154,7 @@ def test_example_workflow_named_values():
 
 
 def test_vae_mask_matches_tile_overlap(nodes, monkeypatch):
-    def fake_denoise(dit_patcher, lq, timeline, noise, prompt, cache_text_context, step, device, dtype):
+    def fake_denoise(dit_patcher, lq, timeline, noise, prompt, cache_text_context, step, device, dtype, ram_share):
         return torch.zeros(noise.shape, dtype=dtype)
 
     overlaps = []
@@ -186,7 +186,7 @@ def test_padding_latents_are_not_decoded(nodes, monkeypatch, frames, compression
             decoded.append(latents.shape[2])
             return super().__call__(latents, cond, mem)
 
-    def fake_denoise(dit_patcher, lq, timeline, noise, prompt, cache_text_context, step, device, dtype):
+    def fake_denoise(dit_patcher, lq, timeline, noise, prompt, cache_text_context, step, device, dtype, ram_share):
         return torch.zeros(noise.shape, dtype=dtype)
 
     monkeypatch.setattr(comfy.model_management, "get_torch_device", lambda: torch.device("cpu"))
@@ -209,7 +209,7 @@ def test_decoded_chunks_are_released(nodes, monkeypatch):
             alive.append(sum(type(t) is torch.Tensor and t is not cond and t.shape in ((1, 3, 16, 128, 128), (3, 16, 8, 8)) for t in gc.get_objects()))
             return super().__call__(latents, cond, mem)
 
-    def fake_denoise(dit_patcher, lq, timeline, noise, prompt, cache_text_context, step, device, dtype):
+    def fake_denoise(dit_patcher, lq, timeline, noise, prompt, cache_text_context, step, device, dtype, ram_share):
         return torch.zeros(noise.shape, dtype=dtype)
 
     monkeypatch.setattr(comfy.model_management, "get_torch_device", lambda: torch.device("cpu"))
@@ -225,7 +225,7 @@ def test_output_is_allocated_after_the_dit(nodes, monkeypatch):
     # _kv_caches sizes the K/V cache RAM share from the free RAM, an output allocated before the DiT left the caches in VRAM
     alive = []
 
-    def fake_denoise(dit_patcher, lq, timeline, noise, prompt, cache_text_context, step, device, dtype):
+    def fake_denoise(dit_patcher, lq, timeline, noise, prompt, cache_text_context, step, device, dtype, ram_share):
         alive.append(sum(type(t) is torch.Tensor and t.shape == (45, 16, 16, 3) for t in gc.get_objects()))
         return torch.zeros(noise.shape, dtype=dtype)
 
@@ -243,7 +243,7 @@ def test_output_is_allocated_after_the_dit(nodes, monkeypatch):
 def test_decoder_memory_covers_dtype(nodes, monkeypatch, decoder_dtype, measured):
     required = []
 
-    def fake_denoise(dit_patcher, lq, timeline, noise, prompt, cache_text_context, step, device, dtype):
+    def fake_denoise(dit_patcher, lq, timeline, noise, prompt, cache_text_context, step, device, dtype, ram_share):
         return torch.zeros(noise.shape, dtype=dtype)
 
     monkeypatch.setattr(comfy.model_management, "get_torch_device", lambda: torch.device("cpu"))
@@ -280,7 +280,7 @@ def denoise_tiny(nodes, monkeypatch, device, turbo=False, chunks=4, step=lambda:
     frames = 1 + chunks * nodes.CHUNK_FRAMES
     noise = torch.randn(1, 16, chunks * nodes.CHUNK_LATENTS, 32, 32, generator=generator)
     with torch.inference_mode():
-        return nodes._denoise(patcher, nodes._LQFrames(torch.zeros(1, 64, 64, 3), (256, 256, 0, 0), device, dtype), [0] * frames, noise, torch.randn(1, 8, 32, generator=generator), True, step, device, dtype)
+        return nodes._denoise(patcher, nodes._LQFrames(torch.zeros(1, 64, 64, 3), (256, 256, 0, 0), device, dtype), [0] * frames, noise, torch.randn(1, 8, 32, generator=generator), True, step, device, dtype, nodes._cache_ram(device))
 
 
 # K and V of one temporal window (2 latent frames) of the tiny DiT in float32
@@ -509,7 +509,7 @@ def test_color_correction_keeps_detail_of_generated(nodes):
 @pytest.mark.parametrize("axis", [0, 1])
 def test_tile_blend_reaches_frame_edges(nodes, monkeypatch, axis):
     """Tiles that only differ along one axis have to blend the same way everywhere along the other one."""
-    def fake_denoise(dit_patcher, lq, timeline, noise, prompt, cache_text_context, step, device, dtype):
+    def fake_denoise(dit_patcher, lq, timeline, noise, prompt, cache_text_context, step, device, dtype, ram_share):
         return torch.zeros(noise.shape, dtype=dtype)
 
     def fake_decode(decoder, latents, lq, timeline, repeat, device, dtype):
@@ -534,7 +534,7 @@ def test_feather_ramp_spans_overlap_on_thin_tiles(nodes):
 
 
 def test_empty_image_batch_is_rejected_before_loading(nodes, monkeypatch):
-    def fake_denoise(dit_patcher, lq, timeline, noise, prompt, cache_text_context, step, device, dtype):
+    def fake_denoise(dit_patcher, lq, timeline, noise, prompt, cache_text_context, step, device, dtype, ram_share):
         return torch.zeros(noise.shape, dtype=dtype)
 
     loaded = []
@@ -596,7 +596,7 @@ def test_int8_file_without_a_linear_weight(nodes):
 
 
 def test_color_correction_can_be_cancelled(nodes, monkeypatch):
-    def fake_denoise(dit_patcher, lq, timeline, noise, prompt, cache_text_context, step, device, dtype):
+    def fake_denoise(dit_patcher, lq, timeline, noise, prompt, cache_text_context, step, device, dtype, ram_share):
         return torch.zeros(noise.shape, dtype=dtype)
 
     def fake_decode(decoder, latents, lq, timeline, repeat, device, dtype):
@@ -705,3 +705,26 @@ def test_dit_progress_follows_the_gpu(nodes, monkeypatch):
     monkeypatch.setattr(nodes.FlashVSRDiT, "forward_stream", slow_forward_stream)
     denoise_tiny(nodes, monkeypatch, torch.device("cuda"), step=lambda: finished.append(computed[len(finished)].query()))
     assert finished == [True] * 4
+
+
+def test_every_dit_tile_gets_the_first_tiles_ram_share(nodes, monkeypatch):
+    # DynamicVRAM pins the DiT weights in RAM during the first tile; the second tile measured less free RAM, kept fewer K/V cache
+    # blocks in RAM and the rest overflowed the VRAM into shared GPU memory
+    run = dit_16gb_card(nodes, monkeypatch, 10 << 30, 0)
+    share = {"bytes": 22 << 30}
+    monkeypatch.setattr(nodes, "_cache_ram", lambda device: share["bytes"])
+    placements = []
+
+    def denoise(dit_patcher, lq, timeline, noise, *args):
+        device, dtype = args[3], args[4]
+        placements.append([cache.offload for cache in nodes._kv_caches(dit_patcher, 1, lq.shape[-2], lq.shape[-1], device, dtype, *args[5:])])
+        share["bytes"] = 16 << 30
+        if len(placements) == 2:
+            raise Built
+        return torch.zeros(noise.shape)
+
+    monkeypatch.setattr(nodes, "_denoise", denoise)
+    with pytest.raises(Built):
+        run(dit_tiled=True, dit_tile_size=576)
+    assert sum(placements[0]) == 30
+    assert placements[1] == placements[0]

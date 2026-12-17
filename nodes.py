@@ -207,8 +207,8 @@ def _weight_memory(dit, dtype):
     return sum(p.nbytes if isinstance(p, QuantizedTensor) else p.numel() * dtype.itemsize for p in dit.parameters())
 
 
-def _kv_placement(dit_patcher, batch, height, width, device, dtype):
-    """Which block caches are kept in RAM, as many as the RAM limit allows if they do not all fit in VRAM. Also returns the VRAM the DiT then needs and the VRAM it has."""
+def _kv_placement(dit_patcher, batch, height, width, device, dtype, ram_share):
+    """Which block caches are kept in RAM, as many as ram_share bytes allow if they do not all fit in VRAM. Also returns the VRAM the DiT then needs and the VRAM it has."""
     dit = dit_patcher.model
     sizes = [batch * _cache_memory(block.self_attn.cache_windows, height, width, dit.dim, dtype) for block in dit.blocks]
     free = dit_patcher.get_free_memory(device) - comfy.model_management.extra_reserved_memory()
@@ -216,7 +216,7 @@ def _kv_placement(dit_patcher, batch, height, width, device, dtype):
         # the free memory includes the space of the DiT weights, loaded or not
         free -= _weight_memory(dit, dtype)
     activations = batch * _dit_memory(height, width)
-    ram = 0 if activations + sum(sizes) <= free else _cache_ram(device)
+    ram = 0 if activations + sum(sizes) <= free else ram_share
     in_ram = []
     for size in sizes:
         in_ram.append(size <= ram)
@@ -225,8 +225,8 @@ def _kv_placement(dit_patcher, batch, height, width, device, dtype):
     return in_ram, activations + sum(size for size, offload in zip(sizes, in_ram) if not offload), free
 
 
-def _kv_caches(dit_patcher, batch, height, width, device, dtype):
-    return [BlockKVCache(offload) for offload in _kv_placement(dit_patcher, batch, height, width, device, dtype)[0]]
+def _kv_caches(dit_patcher, batch, height, width, device, dtype, ram_share):
+    return [BlockKVCache(offload) for offload in _kv_placement(dit_patcher, batch, height, width, device, dtype, ram_share)[0]]
 
 
 def _async_copies(device):
@@ -240,9 +240,9 @@ def _pin(tensor):
     return comfy.model_management.pin_memory(tensor, evict_active=False)
 
 
-def _denoise(dit_patcher, lq, timeline, noise, prompt, cache_text_context, step, device, dtype):
+def _denoise(dit_patcher, lq, timeline, noise, prompt, cache_text_context, step, device, dtype, ram_share):
     """One-step stream denoise of one LQ tile, returns the latents on the CPU.
-    timeline maps every model frame to its frame in lq."""
+    timeline maps every model frame to its frame in lq, ram_share is the RAM its K/V caches may take."""
     dit = dit_patcher.model
     batch = lq.shape[0]
     chunks = noise.shape[2] // CHUNK_LATENTS
@@ -254,7 +254,7 @@ def _denoise(dit_patcher, lq, timeline, noise, prompt, cache_text_context, step,
     context_kv = dit.context_kv(context) if cache_text_context else None
     lq_state = [None, None]
     dit.LQ_proj_in.stream_forward(lq.gather(timeline[:1]), lq_state)
-    caches = _kv_caches(dit_patcher, batch, lq.shape[-2], lq.shape[-1], device, dtype)
+    caches = _kv_caches(dit_patcher, batch, lq.shape[-2], lq.shape[-1], device, dtype, ram_share)
     # noise and outputs chunk by chunk in pinned buffers: the copies run while the GPU works and the VRAM does not grow with the clip
     noise = noise.unflatten(2, (chunks, CHUNK_LATENTS)).movedim(2, 0).contiguous()
     out = torch.empty(noise.shape, dtype=dtype)
@@ -388,15 +388,17 @@ class FlashVSRPlusUpscale(io.ComfyNode):
         with comfy.model_prefetch.pause_malloc_graph():
             comfy.model_management.load_models_gpu([pipe["dit"]], memory_required=max(dit_memory + cache_memory, frame_memory),
                                                    minimum_memory_required=max(dit_memory + min_cache_memory, frame_memory))
+        # one share for all tiles: DynamicVRAM pins the DiT weights in RAM during the first tile and keeps them, the next tiles would get less
+        ram_share = _cache_ram(device)
         # an overflowing VRAM does not fail on Windows, it spills into shared GPU memory until the RAM is full
         if not (comfy.model_management.is_device_cpu(device) or comfy.model_management.is_device_mps(device)):
-            needed, free = _kv_placement(pipe["dit"], 1, tile_h * down, tile_w * down, device, dtype)[1:]
+            needed, free = _kv_placement(pipe["dit"], 1, tile_h * down, tile_w * down, device, dtype, ram_share)[1:]
             if needed > free:
                 message = f"FlashVSR+ DiT needs {needed / 2**30:.1f} GB VRAM for a {tile_w * down}x{tile_h * down} DiT tile with its K/V cache, {free / 2**30:.1f} GB free."
                 # DiT tiles are squares on the 128 output pixel grid, cut to the frame
                 for tile in range(max(tile_h, tile_w) * down - INPUT_MULTIPLE, 0, -INPUT_MULTIPLE):
                     size = int(tile / scale) // 16 * 16
-                    if size >= 32 and _kv_placement(pipe["dit"], 1, min(tile, lat_h * down), min(tile, lat_w * down), device, dtype)[1] <= free:
+                    if size >= 32 and _kv_placement(pipe["dit"], 1, min(tile, lat_h * down), min(tile, lat_w * down), device, dtype, ram_share)[1] <= free:
                         message += f" Enable dit_tiled with dit_tile_size <= {size}."
                         break
                 raise comfy.model_management.OOM_EXCEPTION(message)
@@ -436,7 +438,7 @@ class FlashVSRPlusUpscale(io.ComfyNode):
         pinned = [images] if async_copies and _pin(images) else []
         try:
             for x1, y1, x2, y2 in dit_tiles:
-                tile = _denoise(pipe["dit"], lq.crop(slice(y1 * down, y2 * down), slice(x1 * down, x2 * down)), timeline, noise[..., y1:y2, x1:x2], pipe["prompt"], cache_text_context, step, device, dtype)
+                tile = _denoise(pipe["dit"], lq.crop(slice(y1 * down, y2 * down), slice(x1 * down, x2 * down)), timeline, noise[..., y1:y2, x1:x2], pipe["prompt"], cache_text_context, step, device, dtype, ram_share)
                 latents[..., y1:y2, x1:x2] += tile.float() * mask
                 weight[y1:y2, x1:x2] += mask
             # the DiT runs whole chunks, the latents after the clip's last frame are not decoded

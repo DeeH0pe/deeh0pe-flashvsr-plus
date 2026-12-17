@@ -728,3 +728,41 @@ def test_every_dit_tile_gets_the_first_tiles_ram_share(nodes, monkeypatch):
         run(dit_tiled=True, dit_tile_size=576)
     assert sum(placements[0]) == 30
     assert placements[1] == placements[0]
+
+
+def test_progress_counts_decoded_chunks(nodes, monkeypatch):
+    # the bar counted only DiT chunks: it sat at 100% for the whole decode
+    decoded, progress = [], []
+
+    class CountingDecoder(LQDecoder):
+        def __call__(self, latents, cond, mem):
+            decoded.append(len(progress))
+            return super().__call__(latents, cond, mem)
+
+    class RecordingBar:
+        def __init__(self, total):
+            self.total = total
+
+        def update_absolute(self, value, total=None):
+            assert total == self.total
+            progress.append((value, total))
+
+    def fake_denoise(dit_patcher, lq, timeline, noise, prompt, cache_text_context, step, device, dtype, ram_share):
+        for _ in range(noise.shape[2] // nodes.CHUNK_LATENTS):
+            step()
+        return torch.zeros(noise.shape, dtype=dtype)
+
+    monkeypatch.setattr(comfy.model_management, "get_torch_device", lambda: torch.device("cpu"))
+    monkeypatch.setattr(comfy.model_management, "load_models_gpu", lambda *args, **kwargs: None)
+    monkeypatch.setattr(comfy.utils, "ProgressBar", RecordingBar)
+    monkeypatch.setattr(nodes, "_denoise", fake_denoise)
+    pipe = {"mode": "turbo", "weights": "bf16", "dit": SimpleNamespace(model=None), "decoder": SimpleNamespace(model=CountingDecoder()),
+            "prompt": torch.zeros(1, 4096), "dtype": torch.bfloat16, "lq_dtype": torch.float16, "decoder_dtype": torch.float32}
+    # 64 px output padded to 128: the VAE tiles past the frame only cover padding and are not decoded
+    nodes.FlashVSRPlusUpscale.execute(pipe, torch.rand(23, 64, 64, 3), 1.0, "4", False, 1, vae_tiled=True, vae_tile_size=32, vae_overlap=8)
+    dit_steps, decode_steps = decoded[0], len(decoded)
+    assert dit_steps > 0 and decode_steps > 1
+    # the decode restarts the bar at 0
+    assert progress == [(value, dit_steps) for value in range(1, dit_steps + 1)] + [(value, decode_steps) for value in range(1, decode_steps + 1)]
+    # a chunk counts once it is decoded, not when its decode starts
+    assert decoded == list(range(dit_steps, dit_steps + decode_steps))

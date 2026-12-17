@@ -412,17 +412,20 @@ class FlashVSRPlusUpscale(io.ComfyNode):
         logging.info(f"FlashVSR+: VAE tiling {_tiling_info(vae_tiled, vae_tiles, down, vae_overlap)}")
 
         chunks = math.ceil(((lq_frames - 1) // TEMPORAL_DOWNSAMPLE + 1) / CHUNK_LATENTS)
-        total = chunks * len(dit_tiles)
-        pbar = comfy.utils.ProgressBar(total)
-        done = 0
+        # the DiT runs whole chunks, the latents after the clip's last frame are not decoded
+        decoded_latents = 1 + math.ceil((frames - 1) * repeat / TEMPORAL_DOWNSAMPLE)
+        # tiles that only cover the padding are not decoded
+        decode_total = math.ceil(decoded_latents / CHUNK_LATENTS) * sum(y1 * down < out_h and x1 * down < out_w for x1, y1, _, _ in vae_tiles)
+        progress = {"name": "DiT", "done": 0, "total": chunks * len(dit_tiles)}
+        pbar = comfy.utils.ProgressBar(progress["total"])
 
         def step():
-            nonlocal done
             comfy.model_management.throw_exception_if_processing_interrupted()
-            done += 1
+            progress["done"] += 1
+            done, total = progress["done"], progress["total"]
             pbar.update_absolute(done, total)
             filled = 20 * done // total
-            print(f"\rFlashVSR+ DiT: {done}/{total} |{'#' * filled}{'-' * (20 - filled)}| {100 * done / total:.1f}%", end="" if done < total else "\n", flush=True)
+            print(f"\rFlashVSR+ {progress['name']}: {done}/{total} |{'#' * filled}{'-' * (20 - filled)}| {100 * done / total:.1f}%", end="" if done < total else "\n", flush=True)
 
         # one noise field for the whole frame, so overlapping tiles start from the same noise
         generator = torch.Generator(device=device).manual_seed(seed)
@@ -441,9 +444,11 @@ class FlashVSRPlusUpscale(io.ComfyNode):
                 tile = _denoise(pipe["dit"], lq.crop(slice(y1 * down, y2 * down), slice(x1 * down, x2 * down)), timeline, noise[..., y1:y2, x1:x2], pipe["prompt"], cache_text_context, step, device, dtype, ram_share)
                 latents[..., y1:y2, x1:x2] += tile.float() * mask
                 weight[y1:y2, x1:x2] += mask
-            # the DiT runs whole chunks, the latents after the clip's last frame are not decoded
-            latents = (latents / weight)[:, :, :1 + math.ceil((frames - 1) * repeat / TEMPORAL_DOWNSAMPLE)].to(decoder_dtype)
+            latents = (latents / weight)[:, :, :decoded_latents].to(decoder_dtype)
             del noise
+            # the decode restarts the bar
+            progress.update(name="Decode", done=0, total=decode_total)
+            pbar = comfy.utils.ProgressBar(decode_total)
 
             vae_h, vae_w = vae_tiles[0][3] - vae_tiles[0][1], vae_tiles[0][2] - vae_tiles[0][0]
             with comfy.model_prefetch.pause_malloc_graph():
@@ -476,6 +481,7 @@ class FlashVSRPlusUpscale(io.ComfyNode):
                     chunk = (chunk if len(vae_tiles) == 1 else chunk * tile_mask).movedim(0, -1)
                     if len(staging) < 2:
                         _blend(target, start, chunk.to(out.device), None)
+                        step()
                     else:
                         staging.reverse()
                         staged = staging[0][:chunk.numel()].view(chunk.shape)
@@ -484,10 +490,12 @@ class FlashVSRPlusUpscale(io.ComfyNode):
                         copied.record()
                         if pending is not None:
                             _blend(target, *pending)
+                            step()
                         pending = (start, staged, copied)
                     del chunk
                 if pending is not None:
                     _blend(target, *pending)
+                    step()
         finally:
             # an interrupted chunk can still be copying from or to a pinned buffer
             comfy.model_management.synchronize()

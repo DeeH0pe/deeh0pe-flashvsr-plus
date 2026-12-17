@@ -27,6 +27,7 @@ It includes a Triton sparse attention kernel with RDNA4 tuning, and ComfyUI hand
 - 🐛 Fix too large DiT tiles filling the RAM: the run stops with a dit_tile_size that fits.
 - 🐛 Fix later DiT tiles keeping less K/V cache in RAM and spilling into shared GPU memory.
 - 🐛 Fix the DiT progress bar reaching 100% while the GPU still runs the DiT.
+- ✨ Add a decoding progress bar to the node and the console, it restarts after the DiT.
 - ⚡ Update the Tiny Decoder: with Triton, bias, residual and ReLU run in one fused pass.
 - ⚡ Update CPU/GPU frame copies to run while the GPU works instead of stalling it.
 - ⚡ Info: about 10% faster decoding, about 7% faster overall.

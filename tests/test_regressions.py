@@ -643,3 +643,47 @@ def test_example_workflow_is_a_template(monkeypatch):
     assert listed.get(name) == ["flashvsr_plus_example_workflow"]
     with open(os.path.join(package, "example_workflows", "flashvsr_plus_example_workflow.json"), "rb") as f:
         assert (status, served) == (200, f.read())
+
+
+def dit_16gb_card(nodes, monkeypatch, vram_free, ram_share):
+    """x4 run of a 1024x576 clip on a 16 GB card: DynamicVRAM base DiT with vram_free bytes next to its weights, ram_share bytes for the K/V cache."""
+    weights = 3256 << 20
+    dit = torch.nn.ParameterList([dit_weights(weights)])
+    dit.blocks, dit.dim = [SimpleNamespace(self_attn=SimpleNamespace(cache_windows=3)) for _ in range(30)], 1536
+    monkeypatch.setattr(comfy.model_management, "get_torch_device", lambda: torch.device("cuda"))
+    monkeypatch.setattr(comfy.model_management, "get_total_memory", lambda *args, **kwargs: 16 << 30)
+    monkeypatch.setattr(comfy.model_management, "extra_reserved_memory", lambda: 0)
+    monkeypatch.setattr(comfy.model_management, "load_models_gpu", lambda *args, **kwargs: None)
+    monkeypatch.setattr(nodes, "_cache_ram", lambda device: ram_share)
+
+    def denoise(*args):
+        raise Built
+
+    monkeypatch.setattr(nodes, "_denoise", denoise)
+    patcher = SimpleNamespace(model=dit, is_dynamic=lambda: True, get_free_memory=lambda device: weights + vram_free)
+    pipe = {"mode": "base", "weights": "bf16", "dit": patcher, "prompt": None, "dtype": torch.bfloat16, "lq_dtype": torch.float16, "decoder_dtype": torch.float16}
+    return lambda **kwargs: nodes.FlashVSRPlusUpscale.execute(pipe, torch.rand(1, 576, 1024, 3), 4.0, "4", False, 1, **kwargs)
+
+
+def test_dit_that_does_not_fit_stops_before_it_runs(nodes, monkeypatch):
+    # run 2: 38.0 GB K/V cache and 13.6 GB activations, 7.1 GB VRAM and 22.7 GB RAM share; the caches left in VRAM spilled into shared GPU memory
+    run = dit_16gb_card(nodes, monkeypatch, int(7.1 * 2**30), int(22.7 * 2**30))
+    with pytest.raises(comfy.model_management.OOM_EXCEPTION, match=r"needs 30\.1 GB VRAM for a 4096x2304 DiT tile .* 7\.1 GB free"):
+        run()
+
+
+def test_suggested_dit_tile_size_is_the_largest_that_fits(nodes, monkeypatch):
+    run = dit_16gb_card(nodes, monkeypatch, int(7.1 * 2**30), int(22.7 * 2**30))
+    with pytest.raises(comfy.model_management.OOM_EXCEPTION) as error:
+        run()
+    size = int(re.search(r"dit_tile_size <= (\d+)", str(error.value)).group(1))
+    with pytest.raises(Built):
+        run(dit_tiled=True, dit_tile_size=size)
+    with pytest.raises(comfy.model_management.OOM_EXCEPTION):
+        run(dit_tiled=True, dit_tile_size=size + 16)
+
+
+def test_dit_that_fits_runs(nodes, monkeypatch):
+    run = dit_16gb_card(nodes, monkeypatch, 14 << 30, 40 << 30)
+    with pytest.raises(Built):
+        run()

@@ -207,21 +207,26 @@ def _weight_memory(dit, dtype):
     return sum(p.nbytes if isinstance(p, QuantizedTensor) else p.numel() * dtype.itemsize for p in dit.parameters())
 
 
-def _kv_caches(dit_patcher, batch, height, width, device, dtype):
-    """One cache per block. If they do not all fit in VRAM, as many as the RAM limit allows are kept in RAM."""
+def _kv_placement(dit_patcher, batch, height, width, device, dtype):
+    """Which block caches are kept in RAM, as many as the RAM limit allows if they do not all fit in VRAM. Also returns the VRAM the DiT then needs and the VRAM it has."""
     dit = dit_patcher.model
     sizes = [batch * _cache_memory(block.self_attn.cache_windows, height, width, dit.dim, dtype) for block in dit.blocks]
     free = dit_patcher.get_free_memory(device) - comfy.model_management.extra_reserved_memory()
     if dit_patcher.is_dynamic():
         # the free memory includes the space of the DiT weights, loaded or not
         free -= _weight_memory(dit, dtype)
-    ram = 0 if batch * _dit_memory(height, width) + sum(sizes) <= free else _cache_ram(device)
-    caches = []
+    activations = batch * _dit_memory(height, width)
+    ram = 0 if activations + sum(sizes) <= free else _cache_ram(device)
+    in_ram = []
     for size in sizes:
-        caches.append(BlockKVCache(offload=size <= ram))
-        if caches[-1].offload:
+        in_ram.append(size <= ram)
+        if in_ram[-1]:
             ram -= size
-    return caches
+    return in_ram, activations + sum(size for size, offload in zip(sizes, in_ram) if not offload), free
+
+
+def _kv_caches(dit_patcher, batch, height, width, device, dtype):
+    return [BlockKVCache(offload) for offload in _kv_placement(dit_patcher, batch, height, width, device, dtype)[0]]
 
 
 def _async_copies(device):
@@ -370,6 +375,18 @@ class FlashVSRPlusUpscale(io.ComfyNode):
         with comfy.model_prefetch.pause_malloc_graph():
             comfy.model_management.load_models_gpu([pipe["dit"]], memory_required=max(dit_memory + cache_memory, frame_memory),
                                                    minimum_memory_required=max(dit_memory + min_cache_memory, frame_memory))
+        # an overflowing VRAM does not fail on Windows, it spills into shared GPU memory until the RAM is full
+        if not (comfy.model_management.is_device_cpu(device) or comfy.model_management.is_device_mps(device)):
+            needed, free = _kv_placement(pipe["dit"], 1, tile_h * down, tile_w * down, device, dtype)[1:]
+            if needed > free:
+                message = f"FlashVSR+ DiT needs {needed / 2**30:.1f} GB VRAM for a {tile_w * down}x{tile_h * down} DiT tile with its K/V cache, {free / 2**30:.1f} GB free."
+                # DiT tiles are squares on the 128 output pixel grid, cut to the frame
+                for tile in range(max(tile_h, tile_w) * down - INPUT_MULTIPLE, 0, -INPUT_MULTIPLE):
+                    size = int(tile / scale) // 16 * 16
+                    if size >= 32 and _kv_placement(pipe["dit"], 1, min(tile, lat_h * down), min(tile, lat_w * down), device, dtype)[1] <= free:
+                        message += f" Enable dit_tiled with dit_tile_size <= {size}."
+                        break
+                raise comfy.model_management.OOM_EXCEPTION(message)
         lq = _LQFrames(images, (out_h, out_w, pad_h, pad_w), device, lq_dtype)
         vae_tiles = _latent_tiles(lat_h, lat_w, vae_tile_size * scale / down, vae_overlap) if vae_tiled else [(0, 0, lat_w, lat_h)]
 

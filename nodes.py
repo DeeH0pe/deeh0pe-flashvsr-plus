@@ -401,9 +401,8 @@ class FlashVSRPlusUpscale(io.ComfyNode):
         mask = create_feather_mask(tile_h, tile_w, dit_overlap if len(dit_tiles) > 1 else 0)
         # model frame t shows padded frame 0 or 1 + (t - 1) // repeat, every padded frame past the clip shows its last frame
         timeline = [min(0 if t == 0 else 1 + (t - 1) // repeat, frames - 1) for t in range(1 + chunks * CHUNK_FRAMES)]
-        out = torch.zeros(frames, out_h, out_w, 3, device=comfy.model_management.intermediate_device())
         # pinned input frames and decoder output buffers let the copies run while the GPU works, a blocking copy stalls it and its clocks drop
-        async_copies = _async_copies(device) and comfy.model_management.is_device_cpu(out.device)
+        async_copies = _async_copies(device) and comfy.model_management.is_device_cpu(comfy.model_management.intermediate_device())
         pinned = [images] if async_copies and _pin(images) else []
         try:
             for x1, y1, x2, y2 in dit_tiles:
@@ -424,6 +423,8 @@ class FlashVSRPlusUpscale(io.ComfyNode):
                 staging = [buffer for buffer in staging if _pin(buffer)]
                 pinned += staging
             # tiles are blended straight into the output, their masks are normalized so the weights of every pixel sum to 1
+            # allocated after the DiT: the K/V caches take their RAM share from the free RAM
+            out = torch.zeros(frames, out_h, out_w, 3, device=comfy.model_management.intermediate_device())
             mask = create_feather_mask(vae_h * down, vae_w * down, vae_overlap * down if len(vae_tiles) > 1 else 0)
             weight = torch.zeros(lq.shape[-2], lq.shape[-1])
             for x1, y1, x2, y2 in vae_tiles:

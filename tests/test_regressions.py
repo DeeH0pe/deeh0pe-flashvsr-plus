@@ -221,6 +221,23 @@ def test_decoded_chunks_are_released(nodes, monkeypatch):
     assert alive == [0, 0, 0]
 
 
+def test_output_is_allocated_after_the_dit(nodes, monkeypatch):
+    # _kv_caches sizes the K/V cache RAM share from the free RAM, an output allocated before the DiT left the caches in VRAM
+    alive = []
+
+    def fake_denoise(dit_patcher, lq, timeline, noise, prompt, cache_text_context, step, device, dtype):
+        alive.append(sum(type(t) is torch.Tensor and t.shape == (45, 16, 16, 3) for t in gc.get_objects()))
+        return torch.zeros(noise.shape, dtype=dtype)
+
+    monkeypatch.setattr(comfy.model_management, "get_torch_device", lambda: torch.device("cpu"))
+    monkeypatch.setattr(comfy.model_management, "load_models_gpu", lambda *args, **kwargs: None)
+    monkeypatch.setattr(nodes, "_denoise", fake_denoise)
+    pipe = {"mode": "turbo", "weights": "bf16", "dit": SimpleNamespace(model=None), "decoder": SimpleNamespace(model=LQDecoder()),
+            "prompt": torch.zeros(1, 4096), "dtype": torch.bfloat16, "lq_dtype": torch.float16, "decoder_dtype": torch.float32}
+    nodes.FlashVSRPlusUpscale.execute(pipe, torch.rand(45, 8, 8, 3), 2.0, "4", False, 1)
+    assert alive == [0]
+
+
 # peak bytes per output pixel of the real decoder on gfx1201, 512x512, 45 frames
 @pytest.mark.parametrize("decoder_dtype, measured", [(torch.float16, 1984), (torch.bfloat16, 3011), (torch.float32, 3924)])
 def test_decoder_memory_covers_dtype(nodes, monkeypatch, decoder_dtype, measured):

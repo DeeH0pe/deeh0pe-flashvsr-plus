@@ -23,6 +23,7 @@ It includes a Triton sparse attention kernel with RDNA4 tuning, and ComfyUI hand
 
 - 🐛 Fix Save Video failing on odd output sizes such as x2.5.
 - 🐛 Fix the previous decoded chunk staying in VRAM while the next one decodes.
+- 🐛 Fix the DiT K/V cache spilling into shared GPU memory at large output sizes.
 - ⚡ Update the Tiny Decoder: with Triton, bias, residual and ReLU run in one fused pass.
 - ⚡ Update CPU/GPU frame copies to run while the GPU works instead of stalling it.
 - ⚡ Info: about 10% faster decoding, about 7% faster overall.

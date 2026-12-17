@@ -687,3 +687,21 @@ def test_dit_that_fits_runs(nodes, monkeypatch):
     run = dit_16gb_card(nodes, monkeypatch, 14 << 30, 40 << 30)
     with pytest.raises(Built):
         run()
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="needs a GPU")
+def test_dit_progress_follows_the_gpu(nodes, monkeypatch):
+    # the bar counted queued chunks: it reached 100% while the GPU still had minutes of DiT work
+    forward_stream = nodes.FlashVSRDiT.forward_stream
+    computed, finished = [], []
+
+    def slow_forward_stream(self, *args, **kwargs):
+        prediction = forward_stream(self, *args, **kwargs)
+        torch.cuda._sleep(100_000_000)
+        computed.append(torch.cuda.Event())
+        computed[-1].record()
+        return prediction
+
+    monkeypatch.setattr(nodes.FlashVSRDiT, "forward_stream", slow_forward_stream)
+    denoise_tiny(nodes, monkeypatch, torch.device("cuda"), step=lambda: finished.append(computed[len(finished)].query()))
+    assert finished == [True] * 4

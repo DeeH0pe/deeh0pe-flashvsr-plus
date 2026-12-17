@@ -260,6 +260,8 @@ def _denoise(dit_patcher, lq, timeline, noise, prompt, cache_text_context, step,
     out = torch.empty(noise.shape, dtype=dtype)
     pinned = [tensor for tensor in (noise, out) if _pin(tensor)] if _async_copies(device) else []
     non_blocking = len(pinned) == 2
+    gpu = comfy.model_management.is_device_cuda(device)
+    finished = None
     try:
         for i in range(chunks):
             conditions = dit.LQ_proj_in.stream_forward(lq.gather(timeline[1 + i * CHUNK_FRAMES:1 + (i + 1) * CHUNK_FRAMES]), lq_state)
@@ -267,6 +269,17 @@ def _denoise(dit_patcher, lq, timeline, noise, prompt, cache_text_context, step,
             prediction = dit.forward_stream(x, timestep, context_kv if cache_text_context else dit.context_kv(context), conditions, i, caches, topk,
                                             write_cache=i < chunks - 1, prefetch=dit_patcher.is_dynamic())
             out[i].copy_(x - prediction, non_blocking=non_blocking)
+            if not gpu:
+                step()
+                continue
+            # a step counts once the GPU has finished its chunk, the next chunk is queued first so the GPU does not wait
+            if finished is not None:
+                finished.synchronize()
+                step()
+            finished = torch.cuda.Event()
+            finished.record()
+        if finished is not None:
+            finished.synchronize()
             step()
     finally:
         # an interrupted chunk can still be copying to the pinned buffers

@@ -58,6 +58,32 @@ def _stream_block_sparse_fwd(q_ptr, k_ptr, v_ptr, row_counts, col_idx, out_ptr,
     tl.store(o_base + offs_m[:, None] * stride_o_token + offs_d[None, :] * stride_o_dim, out)
 
 
+@triton.jit
+def _rms_rope(x_ptr, weight_ptr, freqs_ptr, eps, tokens, PAIRS: tl.constexpr, HEAD_PAIRS: tl.constexpr, BLOCK: tl.constexpr):
+    """One program normalizes and rotates one token of PAIRS interleaved value pairs in place."""
+    token = tl.program_id(0).to(tl.int64)
+    offs = tl.arange(0, BLOCK)
+    mask = offs < PAIRS
+    x_ptr += token * 2 * PAIRS
+    x0 = tl.load(x_ptr + 2 * offs, mask=mask, other=0.0).to(tl.float32)
+    x1 = tl.load(x_ptr + 2 * offs + 1, mask=mask, other=0.0).to(tl.float32)
+    scale = 1.0 / tl.sqrt(tl.sum(x0 * x0 + x1 * x1, axis=0) / (2 * PAIRS) + eps)
+    x0 *= scale * tl.load(weight_ptr + 2 * offs, mask=mask, other=0.0).to(tl.float32)
+    x1 *= scale * tl.load(weight_ptr + 2 * offs + 1, mask=mask, other=0.0).to(tl.float32)
+    # rotation matrices [[cos, -sin], [sin, cos]], the same for every head
+    freqs_ptr += (token % tokens * HEAD_PAIRS + offs % HEAD_PAIRS) * 4
+    cos = tl.load(freqs_ptr, mask=mask, other=0.0)
+    sin = tl.load(freqs_ptr + 2, mask=mask, other=0.0)
+    tl.store(x_ptr + 2 * offs, x0 * cos - x1 * sin, mask=mask)
+    tl.store(x_ptr + 2 * offs + 1, x0 * sin + x1 * cos, mask=mask)
+
+
+def rms_rope_(x, weight, freqs, eps):
+    """RMSNorm over all heads and RoPE of contiguous [B,S,C] in one pass, in place. freqs is the contiguous float32 [1,1,S,D/2,2,2] of rope_freqs_3d."""
+    _rms_rope[(x.shape[0] * x.shape[1],)](x, weight, freqs, eps, x.shape[1], PAIRS=x.shape[2] // 2, HEAD_PAIRS=freqs.shape[3], BLOCK=triton.next_power_of_2(x.shape[2] // 2), num_warps=8)
+    return x
+
+
 def _pack_block_mask(block_mask):
     """[B,H,Q,K] bool -> per-row key counts [B*H,Q] and the selected key indices packed to the front of [B*H,Q,K], without a host sync."""
     batch, heads, query_blocks, key_blocks = block_mask.shape

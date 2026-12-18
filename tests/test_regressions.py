@@ -577,6 +577,21 @@ def test_decoder_matches_plain_layer_order(nodes):
             torch.testing.assert_close(decoder(*chunk, mem), plain(*chunk, plain_mem)[:, :, skip:], atol=1e-5, rtol=1e-4)
 
 
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="needs a CUDA or ROCm GPU")
+def test_rms_rope_matches_plain_ops(nodes):
+    kernels = pytest.importorskip("flashvsr_plus.models.triton_attention")
+    device = torch.device("cuda")
+    generator = torch.Generator(device).manual_seed(0)
+    x = torch.randn(2, 256, 1536, device=device, dtype=torch.bfloat16, generator=generator) * 3
+    weight = torch.rand(1536, device=device, dtype=torch.bfloat16, generator=generator) + 0.5
+    freqs = sys.modules["flashvsr_plus.models.embeddings"].rope_freqs_3d((4, 8, 8), 128, device, temporal_offset=4)
+    normed = torch.nn.functional.rms_norm(x.float(), (1536,), weight.float(), 1e-6).view(2, 256, 12, 64, 2)
+    expected = (freqs.movedim(1, 2).float() @ normed.unsqueeze(-1)).squeeze(-1).flatten(2)
+    out = kernels.rms_rope_(x, weight, freqs.contiguous(), 1e-6)
+    assert out is x
+    torch.testing.assert_close(out.float(), expected, atol=1e-3, rtol=5e-3)
+
+
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="needs a GPU")
 def test_decoder_triton_matches_plain_ops(nodes):
     """The split-concat MemBlocks with the Triton bias/residual/ReLU pass against the plain blocks, two chunks."""

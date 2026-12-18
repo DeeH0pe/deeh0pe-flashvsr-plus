@@ -3,13 +3,14 @@ import math
 import torch
 import torch.nn as nn
 
+import comfy.ops
 from comfy.ldm.flux.math import apply_rope
 from comfy.ldm.modules.attention import AttentionTensorContainer, ComfyAttention, optimized_attention
 
 from .sparse import WINDOW, stream_block_mask
 
 try:
-    from .triton_attention import stream_block_sparse_attention
+    from .triton_attention import rms_rope_, stream_block_sparse_attention
 except ImportError:  # needs Triton
     stream_block_sparse_attention = None
 
@@ -59,10 +60,17 @@ class StreamSelfAttention(nn.Module):
                                                skip_reshape=True, skip_output_reshape=True, preferred_attention=self.comfy_attention).squeeze(1)
         return out.view(batch, heads, query_blocks * block_tokens, head_dim).transpose(1, 2)
 
+    def _rms_rope(self, norm, x, freqs):
+        with comfy.ops.CastBiasWeightContext(norm, x, offloadable=True) as (weight, _):
+            return rms_rope_(x, weight, freqs, norm.eps)
+
     def forward(self, x, freqs, token_shape, cache, topk, write_cache):
         # q/k/v stay token-major [B,S,H,D] with the tokens in window order, the windows [B,H,blocks,128,D] are views of them
         shape = (x.shape[0], x.shape[1], self.num_heads, self.head_dim)
-        q, k = apply_rope(self.norm_q(self.q(x)).view(shape), self.norm_k(self.k(x)).view(shape), freqs.movedim(1, 2))
+        if self.use_triton:
+            q, k = (self._rms_rope(norm, linear(x), freqs).view(shape) for norm, linear in ((self.norm_q, self.q), (self.norm_k, self.k)))
+        else:
+            q, k = apply_rope(self.norm_q(self.q(x)).view(shape), self.norm_k(self.k(x)).view(shape), freqs.movedim(1, 2))
         blocks = (-1, math.prod(WINDOW))
         q_windows, k_windows = q.unflatten(1, blocks).movedim(3, 1), k.unflatten(1, blocks).movedim(3, 1)
         v_windows = self.v(x).view(shape).unflatten(1, blocks).movedim(3, 1)

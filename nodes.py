@@ -369,10 +369,11 @@ class FlashVSRPlusUpscale(io.ComfyNode):
                 vae_tiled=False, vae_tile_size=128, vae_overlap=24, cache_text_context=True, resize_factor=1.0) -> io.NodeOutput:
         if images.shape[0] == 0:
             raise ValueError("FlashVSR+ needs at least one input frame")
-        input_size = f"{images.shape[2]}x{images.shape[1]}"
+        downscale_info = "off"
         if resize_factor < 1.0:
+            input_size = f"{images.shape[2]}x{images.shape[1]}"
             images = _downscale(images, resize_factor)
-            input_size += f" -> {images.shape[2]}x{images.shape[1]} (x{resize_factor:g})"
+            downscale_info = f"x{resize_factor:g} (area), {input_size} -> {images.shape[2]}x{images.shape[1]}"
         frames, height, width = images.shape[:3]
         out_h, out_w = round(height * scale), round(width * scale)
         # rounded up to even, video encoders such as libx264 (yuv420) fail on odd sizes
@@ -421,9 +422,10 @@ class FlashVSRPlusUpscale(io.ComfyNode):
         lq = _LQFrames(images, (out_h, out_w, pad_h, pad_w), device, lq_dtype)
         vae_tiles = _latent_tiles(lat_h, lat_w, vae_tile_size * scale / down, vae_overlap) if vae_tiled else [(0, 0, lat_w, lat_h)]
 
-        logging.info(f"FlashVSR+: {pipe['mode']} ({pipe['weights']}), {frames} frames {input_size} -> {out_w}x{out_h} (x{scale:g}), "
+        logging.info(f"FlashVSR+: {pipe['mode']} ({pipe['weights']}), {frames} frames {width}x{height} -> {out_w}x{out_h} (x{scale:g}), "
                      f"temporal_compression {temporal_compression}, seed {seed}, color correction {'on' if color_correction else 'off'}, "
                      f"text K/V cache {'on' if cache_text_context else 'off'}")
+        logging.info(f"FlashVSR+: input downscale {downscale_info}")
         logging.info(f"FlashVSR+: DiT tiling {_tiling_info(dit_tiled, dit_tiles, down, dit_overlap)}")
         logging.info(f"FlashVSR+: VAE tiling {_tiling_info(vae_tiled, vae_tiles, down, vae_overlap)}")
 

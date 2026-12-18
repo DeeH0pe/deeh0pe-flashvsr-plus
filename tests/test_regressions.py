@@ -166,6 +166,13 @@ def test_resize_factor_one_changes_nothing(lq_upscale):
     assert torch.equal(lq_upscale(images, resize_factor=1.0), lq_upscale(images))
 
 
+@pytest.mark.parametrize("factor, info", [(0.5, "x0.5 (area), 24x16 -> 12x8"), (1.0, "off")])
+def test_resize_factor_is_logged(lq_upscale, caplog, factor, info):
+    with caplog.at_level("INFO"):
+        lq_upscale(torch.rand(1, 16, 24, 3), resize_factor=factor)
+    assert f"FlashVSR+: input downscale {info}" in caplog.messages
+
+
 def test_example_workflow_named_values():
     with open(os.path.join(os.path.dirname(os.path.dirname(__file__)), "example_workflows", "flashvsr_plus_example_workflow.json"), encoding="utf-8") as f:
         workflow = json.load(f)

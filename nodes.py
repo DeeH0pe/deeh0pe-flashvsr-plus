@@ -252,9 +252,10 @@ def _pin(tensor):
     return comfy.model_management.pin_memory(tensor, evict_active=False)
 
 
-def _denoise(dit_patcher, lq, timeline, noise, prompt, cache_text_context, step, device, dtype, ram_share):
+def _denoise(dit_patcher, lq, timeline, noise, prompt, cache_text_context, step, device, dtype, ram_share, context_kv=None):
     """One-step stream denoise of one LQ tile, returns the latents on the CPU.
-    timeline maps every model frame to its frame in lq, ram_share is the RAM its K/V caches may take."""
+    timeline maps every model frame to its frame in lq, ram_share is the RAM its K/V caches may take.
+    context_kv is the text K/V the tiles of a run share, None computes it here."""
     dit = dit_patcher.model
     batch = lq.shape[0]
     chunks = noise.shape[2] // CHUNK_LATENTS
@@ -263,7 +264,8 @@ def _denoise(dit_patcher, lq, timeline, noise, prompt, cache_text_context, step,
     topk = int(windows * windows * 2.5) - 1
     timestep = torch.full((batch,), 1000, device=device, dtype=dtype)
     context = prompt.to(device, dtype).expand(batch, -1, -1)
-    context_kv = dit.context_kv(context) if cache_text_context else None
+    if cache_text_context and context_kv is None:
+        context_kv = dit.context_kv(context)
     lq_state = [None, None]
     dit.LQ_proj_in.stream_forward(lq.gather(timeline[:1]), lq_state)
     caches = _kv_caches(dit_patcher, batch, lq.shape[-2], lq.shape[-1], device, dtype, ram_share)
@@ -462,12 +464,13 @@ class FlashVSRPlusUpscale(io.ComfyNode):
         async_copies = _async_copies(device) and comfy.model_management.is_device_cpu(comfy.model_management.intermediate_device())
         pinned = [images] if async_copies and _pin(images) else []
         try:
+            context_kv = pipe["dit"].model.context_kv(pipe["prompt"].unsqueeze(0).to(device, dtype)) if cache_text_context and len(dit_tiles) > 1 else None
             for x1, y1, x2, y2 in dit_tiles:
-                tile = _denoise(pipe["dit"], lq.crop(slice(y1 * down, y2 * down), slice(x1 * down, x2 * down)), timeline, noise[..., y1:y2, x1:x2], pipe["prompt"], cache_text_context, step, device, dtype, ram_share)
+                tile = _denoise(pipe["dit"], lq.crop(slice(y1 * down, y2 * down), slice(x1 * down, x2 * down)), timeline, noise[..., y1:y2, x1:x2], pipe["prompt"], cache_text_context, step, device, dtype, ram_share, context_kv)
                 latents[..., y1:y2, x1:x2] += tile.float() * mask
                 weight[y1:y2, x1:x2] += mask
             latents = (latents / weight)[:, :, :decoded_latents].to(decoder_dtype)
-            del noise
+            del noise, context_kv
             # the decode restarts the bar
             progress.update(name="Decode", done=0, total=decode_total)
             pbar = comfy.utils.ProgressBar(decode_total)

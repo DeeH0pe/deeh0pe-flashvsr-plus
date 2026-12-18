@@ -34,6 +34,7 @@ It includes a Triton sparse attention kernel with RDNA4 tuning, and ComfyUI hand
 - ⚡ Update CPU/GPU frame copies to run while the GPU works instead of stalling it.
 - ⚡ Update the DiT: fewer copies in the sparse attention, fused FFN step with bf16 weights.
 - ⚡ Update the decoder to skip most of the padding on sizes off the 128 px grid.
+- ⚡ Update tiled DiT runs to compute the text K/V once instead of for every tile.
 - ⚡ Info: about 10% faster decoding, about 5% faster DiT with bf16, about 7% faster overall.
 
 ### 1.0.4

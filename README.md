@@ -28,6 +28,7 @@ It includes a Triton sparse attention kernel with RDNA4 tuning, and ComfyUI hand
 - 🐛 Fix later DiT tiles keeping less K/V cache in RAM and spilling into shared GPU memory.
 - 🐛 Fix the DiT progress bar reaching 100% while the GPU still runs the DiT.
 - ✨ Add `resize_factor` to downscale the input before upscaling, saves VRAM on large videos.
+- ✨ Add `trim_video` to the example workflow to upscale only a part of the video.
 - ✨ Add a decoding progress bar to the node and the console, it restarts after the DiT.
 - ⚡ Update the Tiny Decoder: with Triton, bias, residual and ReLU run in one fused pass.
 - ⚡ Update CPU/GPU frame copies to run while the GPU works instead of stalling it.
@@ -131,7 +132,7 @@ With `--models-directory`, add the `FlashVSR_Plus` folder as a second argument; 
 | `cache_text_context` | on | Computes the text K/V once per run. |
 | `resize_factor` | `1.0` | Downscales the input first (area), e.g. `0.5` for 1080p. `scale` and tile sizes apply to the result. |
 
-An example workflow is in `example_workflows/` and appears in ComfyUI under Templates.
+An example workflow is in `example_workflows/` and appears in ComfyUI under Templates. Its Trim Video box upscales only a part of the video: turn on `trim_video` and set `trim_start_time` and `duration` in seconds (`0` = to the end).
 
 ## Tips
 

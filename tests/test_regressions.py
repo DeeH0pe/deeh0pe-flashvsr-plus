@@ -181,6 +181,46 @@ def test_example_workflow_named_values():
         assert node["widgets_values_named"] == dict(zip(names, node["widgets_values"]))
 
 
+def test_example_workflow_trims_the_video():
+    with open(os.path.join(os.path.dirname(os.path.dirname(__file__)), "example_workflows", "flashvsr_plus_example_workflow.json"), encoding="utf-8") as f:
+        workflow = json.load(f)
+    subgraph, = workflow["definitions"]["subgraphs"]
+    nodes = {node["id"]: node for node in workflow["nodes"]}
+    trim, = (node for node in workflow["nodes"] if node["type"] == subgraph["id"])
+    assert [slot.get("label", slot["name"]) for slot in trim["inputs"]] == ["video", "trim_video", "trim_start_time", "duration"]
+    assert trim["widgets_values"] == [False, 0, 0]
+    assert trim["widgets_values_named"] == {"switch": False, "start_time": 0, "duration": 0}
+
+    for link, origin, origin_slot, target, target_slot, _ in workflow["links"]:
+        assert link in nodes[origin]["outputs"][origin_slot]["links"]
+        assert nodes[target]["inputs"][target_slot]["link"] == link
+    routes = {(nodes[origin]["type"], nodes[target]["type"]) for _, origin, _, target, _, _ in workflow["links"]}
+    assert {("LoadVideo", trim["type"]), (trim["type"], "GetVideoComponents")} <= routes
+
+    inner = {node["id"]: node for node in subgraph["nodes"]}
+    wires = set()
+    for link in subgraph["links"]:
+        if link["origin_id"] == subgraph["inputNode"]["id"]:
+            origin = subgraph["inputs"][link["origin_slot"]]
+            assert link["id"] in origin["linkIds"]
+            origin = origin["name"]
+        else:
+            origin = inner[link["origin_id"]]
+            assert link["id"] in origin["outputs"][link["origin_slot"]]["links"]
+            origin = origin["type"]
+        if link["target_id"] == subgraph["outputNode"]["id"]:
+            assert link["id"] in subgraph["outputs"][link["target_slot"]]["linkIds"]
+            wires.add((origin, "output"))
+        else:
+            target = inner[link["target_id"]]
+            slot = target["inputs"][link["target_slot"]]
+            assert slot["link"] == link["id"]
+            wires.add((origin, f"{target['type']}.{slot['name']}"))
+    assert wires == {("video", "Video Slice.video"), ("start_time", "Video Slice.start_time"), ("duration", "Video Slice.duration"),
+                     ("video", "ComfySwitchNode.on_false"), ("Video Slice", "ComfySwitchNode.on_true"), ("switch", "ComfySwitchNode.switch"),
+                     ("ComfySwitchNode", "output")}
+
+
 def test_vae_mask_matches_tile_overlap(nodes, monkeypatch):
     def fake_denoise(dit_patcher, lq, timeline, noise, prompt, cache_text_context, step, device, dtype, ram_share):
         return torch.zeros(noise.shape, dtype=dtype)

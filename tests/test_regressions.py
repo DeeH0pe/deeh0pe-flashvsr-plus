@@ -138,6 +138,34 @@ def test_output_size_is_even(nodes, monkeypatch):
     assert out.shape == (5, 8, 10, 3)
 
 
+@pytest.fixture
+def lq_upscale(nodes, monkeypatch):
+    """Upscale node whose output shows the LQ frames the model was conditioned on."""
+    monkeypatch.setattr(comfy.model_management, "get_torch_device", lambda: torch.device("cpu"))
+    monkeypatch.setattr(comfy.model_management, "load_models_gpu", lambda *args, **kwargs: None)
+    monkeypatch.setattr(nodes, "_denoise", lambda dit_patcher, lq, timeline, noise, *args: torch.zeros(noise.shape))
+    pipe = {"mode": "turbo", "weights": "bf16", "dit": SimpleNamespace(model=None), "decoder": SimpleNamespace(model=LQDecoder()),
+            "prompt": torch.zeros(1, 4096), "dtype": torch.bfloat16, "lq_dtype": torch.float16, "decoder_dtype": torch.float32}
+    return lambda images, **kwargs: nodes.FlashVSRPlusUpscale.execute(pipe, images, 1.0, "4", False, 1, **kwargs).result[0]
+
+
+def test_resize_factor_averages_the_area(lq_upscale):
+    images = torch.rand(5, 16, 24, 3)
+    out = lq_upscale(images, resize_factor=0.5)
+    assert out.shape == (5, 8, 12, 3)
+    torch.testing.assert_close(out, images.unflatten(2, (12, 2)).unflatten(1, (8, 2)).mean(dim=(2, 4)), atol=1e-2, rtol=0)
+
+
+def test_resize_factor_size_has_no_float_error(lq_upscale):
+    # 90 * 0.7 = 62.99999999999999 is 63, rounded up to even
+    assert lq_upscale(torch.rand(1, 90, 20, 4), resize_factor=0.7).shape == (1, 64, 14, 3)
+
+
+def test_resize_factor_one_changes_nothing(lq_upscale):
+    images = torch.rand(5, 8, 12, 3)
+    assert torch.equal(lq_upscale(images, resize_factor=1.0), lq_upscale(images))
+
+
 def test_example_workflow_named_values():
     with open(os.path.join(os.path.dirname(os.path.dirname(__file__)), "example_workflows", "flashvsr_plus_example_workflow.json"), encoding="utf-8") as f:
         workflow = json.load(f)

@@ -33,6 +33,8 @@ INPUT_MULTIPLE = 128
 SPATIAL_DOWNSAMPLE = 8
 TEMPORAL_DOWNSAMPLE = 4
 LATENT_CHANNELS = 16
+# latent pixels of the padding that are decoded next to the output for its decoder context: 69 dB against the whole padding
+DECODE_MARGIN = 2
 # latent frames per stream chunk
 CHUNK_LATENTS = 4
 CHUNK_FRAMES = CHUNK_LATENTS * TEMPORAL_DOWNSAMPLE
@@ -420,7 +422,9 @@ class FlashVSRPlusUpscale(io.ComfyNode):
                         break
                 raise comfy.model_management.OOM_EXCEPTION(message)
         lq = _LQFrames(images, (out_h, out_w, pad_h, pad_w), device, lq_dtype)
-        vae_tiles = _latent_tiles(lat_h, lat_w, vae_tile_size * scale / down, vae_overlap) if vae_tiled else [(0, 0, lat_w, lat_h)]
+        # the DiT needs the whole 128 px grid, the decoder only the output and a margin
+        dec_h, dec_w = min(lat_h, math.ceil(out_h / down) + DECODE_MARGIN), min(lat_w, math.ceil(out_w / down) + DECODE_MARGIN)
+        vae_tiles = _latent_tiles(dec_h, dec_w, vae_tile_size * scale / down, vae_overlap) if vae_tiled else [(0, 0, dec_w, dec_h)]
 
         logging.info(f"FlashVSR+: {pipe['mode']} ({pipe['weights']}), {frames} frames {width}x{height} -> {out_w}x{out_h} (x{scale:g}), "
                      f"temporal_compression {temporal_compression}, seed {seed}, color correction {'on' if color_correction else 'off'}, "
@@ -481,7 +485,7 @@ class FlashVSRPlusUpscale(io.ComfyNode):
             # allocated after the DiT: the K/V caches take their RAM share from the free RAM
             out = torch.zeros(frames, out_h, out_w, 3, device=comfy.model_management.intermediate_device())
             mask = create_feather_mask(vae_h * down, vae_w * down, vae_overlap * down if len(vae_tiles) > 1 else 0)
-            weight = torch.zeros(lq.shape[-2], lq.shape[-1])
+            weight = torch.zeros(dec_h * down, dec_w * down)
             for x1, y1, x2, y2 in vae_tiles:
                 weight[y1 * down:y2 * down, x1 * down:x2 * down] += mask
             for x1, y1, x2, y2 in vae_tiles:

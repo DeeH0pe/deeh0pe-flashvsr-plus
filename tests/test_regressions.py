@@ -275,13 +275,36 @@ def test_padding_latents_are_not_decoded(nodes, monkeypatch, frames, compression
     torch.testing.assert_close(out, images, atol=1e-2, rtol=0)
 
 
+@pytest.mark.parametrize("vae_tiled", [False, True])
+def test_decoder_skips_the_spatial_padding(nodes, monkeypatch, vae_tiled):
+    # 136x72 px are padded to 256x128 for the DiT, the decoder only needs the output and its margin
+    decoded = []
+
+    class ShapeDecoder(LQDecoder):
+        def __call__(self, latents, cond, mem):
+            assert cond.shape[-2:] == (latents.shape[-2] * 8, latents.shape[-1] * 8)
+            decoded.append(latents.shape[-2:])
+            return super().__call__(latents, cond, mem)
+
+    monkeypatch.setattr(comfy.model_management, "get_torch_device", lambda: torch.device("cpu"))
+    monkeypatch.setattr(comfy.model_management, "load_models_gpu", lambda *args, **kwargs: None)
+    monkeypatch.setattr(nodes, "_denoise", lambda dit_patcher, lq, timeline, noise, *args: torch.zeros(noise.shape))
+    pipe = {"mode": "turbo", "weights": "bf16", "dit": SimpleNamespace(model=None), "decoder": SimpleNamespace(model=ShapeDecoder()),
+            "prompt": torch.zeros(1, 4096), "dtype": torch.bfloat16, "lq_dtype": torch.float16, "decoder_dtype": torch.float32}
+    images = torch.rand(1, 72, 136, 3)
+    out = nodes.FlashVSRPlusUpscale.execute(pipe, images, 1.0, "4", False, 1, vae_tiled=vae_tiled, vae_tile_size=64, vae_overlap=16).result[0]
+    torch.testing.assert_close(out, images, atol=1e-2, rtol=0)
+    # 9x17 latents and a margin of 2, tiles of 8 latents every 6
+    assert decoded == ([(8, 8)] * 2 * 3 if vae_tiled else [(11, 19)])
+
+
 def test_decoded_chunks_are_released(nodes, monkeypatch):
     alive = []
 
     class TrackingDecoder(LQDecoder):
         def __call__(self, latents, cond, mem):
             # a decoded 16-frame chunk before and after it is cropped to the 8x8 output
-            alive.append(sum(type(t) is torch.Tensor and t is not cond and t.shape in ((1, 3, 16, 128, 128), (3, 16, 8, 8)) for t in gc.get_objects()))
+            alive.append(sum(type(t) is torch.Tensor and t is not cond and t.shape in ((1, 3, 16, 24, 24), (3, 16, 8, 8)) for t in gc.get_objects()))
             return super().__call__(latents, cond, mem)
 
     def fake_denoise(dit_patcher, lq, timeline, noise, prompt, cache_text_context, step, device, dtype, ram_share):
@@ -326,7 +349,7 @@ def test_decoder_memory_covers_dtype(nodes, monkeypatch, decoder_dtype, measured
     monkeypatch.setattr(nodes, "_denoise", fake_denoise)
     pipe = {"mode": "turbo", "weights": "bf16", "dit": SimpleNamespace(model=None), "decoder": SimpleNamespace(model=LQDecoder()),
             "prompt": torch.zeros(1, 4096), "dtype": torch.bfloat16, "lq_dtype": torch.float16, "decoder_dtype": decoder_dtype}
-    nodes.FlashVSRPlusUpscale.execute(pipe, torch.rand(1, 8, 8, 3), 1.0, "4", False, 1)
+    nodes.FlashVSRPlusUpscale.execute(pipe, torch.rand(1, 128, 128, 3), 1.0, "4", False, 1)
     assert required[-1] >= 128 * 128 * measured
 
 

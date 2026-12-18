@@ -33,7 +33,8 @@ It includes a Triton sparse attention kernel with RDNA4 tuning, and ComfyUI hand
 - ⚡ Update the Tiny Decoder: with Triton, bias, residual and ReLU run in one fused pass.
 - ⚡ Update CPU/GPU frame copies to run while the GPU works instead of stalling it.
 - ⚡ Update the DiT: fewer copies in the sparse attention, fused FFN step with bf16 weights.
-- ⚡ Info: about 10% faster decoding, about 5% faster DiT with bf16, about 10% faster overall.
+- ⚡ Update the decoder to skip most of the padding on sizes off the 128 px grid.
+- ⚡ Info: about 10% faster decoding, about 5% faster DiT with bf16, about 7% faster overall.
 
 ### 1.0.4
 

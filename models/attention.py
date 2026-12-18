@@ -34,11 +34,8 @@ class StreamSelfAttention(nn.Module):
         self.norm_k = operations.RMSNorm(dim, eps=eps, dtype=dtype, device=device)
         self.comfy_attention = ComfyAttention()
 
-    def _heads(self, x):
-        return x.view(x.shape[0], x.shape[1], self.num_heads, self.head_dim).transpose(1, 2)
-
     def _comfy_block_sparse(self, q_windows, k_windows, v_windows, block_mask):
-        """Exact block-sparse attention as ComfyUI attention calls, one per group of query blocks with the same key block count."""
+        """Exact block-sparse attention as ComfyUI attention calls, one per group of query blocks with the same key block count. Returns [B,S,H,D]."""
         batch, heads, query_blocks, block_tokens, head_dim = q_windows.shape
         key_blocks = k_windows.shape[2]
         q_rows = q_windows.reshape(-1, block_tokens, head_dim)
@@ -60,14 +57,15 @@ class StreamSelfAttention(nn.Module):
                 v_sel = v_blocks[pair, index].view(-1, 1, count * block_tokens, head_dim)
                 out[row] = optimized_attention(AttentionTensorContainer(q_rows[row].unsqueeze(1)), AttentionTensorContainer(k_sel), AttentionTensorContainer(v_sel), 1,
                                                skip_reshape=True, skip_output_reshape=True, preferred_attention=self.comfy_attention).squeeze(1)
-        return out.view(batch, heads, query_blocks, block_tokens, head_dim)
+        return out.view(batch, heads, query_blocks * block_tokens, head_dim).transpose(1, 2)
 
     def forward(self, x, freqs, token_shape, cache, topk, write_cache):
-        q, k = apply_rope(self._heads(self.norm_q(self.q(x))), self._heads(self.norm_k(self.k(x))), freqs)
-        # the tokens are in window order
+        # q/k/v stay token-major [B,S,H,D] with the tokens in window order, the windows [B,H,blocks,128,D] are views of them
+        shape = (x.shape[0], x.shape[1], self.num_heads, self.head_dim)
+        q, k = apply_rope(self.norm_q(self.q(x)).view(shape), self.norm_k(self.k(x)).view(shape), freqs.movedim(1, 2))
         blocks = (-1, math.prod(WINDOW))
-        q_windows, k_windows = q.unflatten(2, blocks), k.unflatten(2, blocks)
-        v_windows = self._heads(self.v(x)).unflatten(2, blocks)
+        q_windows, k_windows = q.unflatten(1, blocks).movedim(3, 1), k.unflatten(1, blocks).movedim(3, 1)
+        v_windows = self.v(x).view(shape).unflatten(1, blocks).movedim(3, 1)
         del q, k
         k_windows = cache.prepend(0, k_windows)
         v_windows = cache.prepend(1, v_windows)
@@ -87,7 +85,7 @@ class StreamSelfAttention(nn.Module):
         else:
             del k_windows, v_windows
         del q_windows
-        return self.o(out.flatten(2, 3).transpose(1, 2).reshape(x.shape[0], x.shape[1], self.dim))
+        return self.o(out.flatten(2))
 
 
 class CrossAttention(nn.Module):

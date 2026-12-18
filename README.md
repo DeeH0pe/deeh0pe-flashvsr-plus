@@ -32,7 +32,8 @@ It includes a Triton sparse attention kernel with RDNA4 tuning, and ComfyUI hand
 - ✨ Add a decoding progress bar to the node and the console, it restarts after the DiT.
 - ⚡ Update the Tiny Decoder: with Triton, bias, residual and ReLU run in one fused pass.
 - ⚡ Update CPU/GPU frame copies to run while the GPU works instead of stalling it.
-- ⚡ Info: about 10% faster decoding, about 7% faster overall.
+- ⚡ Update the DiT: fewer copies in the sparse attention, fused FFN step with bf16 weights.
+- ⚡ Info: about 10% faster decoding, about 5% faster DiT with bf16, about 10% faster overall.
 
 ### 1.0.4
 

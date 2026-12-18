@@ -2,9 +2,14 @@ import torch
 import torch.nn as nn
 
 import comfy.ops
-from comfy.ldm.flux.layers import modulated_norm
+from comfy.quant_ops import QuantizedTensor
 
 from .attention import CrossAttention, StreamSelfAttention
+
+
+def modulate(x, norm, scale, shift):
+    # ck.adaln took 2.3x as long as the two kernels at 4096x1536 on gfx1201, native Wan also uses this form below 16M elements
+    return torch.addcmul(shift, norm(x), 1 + scale)
 
 
 class DiTBlock(nn.Module):
@@ -22,11 +27,19 @@ class DiTBlock(nn.Module):
         )
         self.modulation = nn.Parameter(torch.empty(1, 6, dim, dtype=dtype, device=device))
 
+    def _ffn_hidden(self, x):
+        up = self.ffn[0]
+        if isinstance(up.weight, QuantizedTensor):
+            return self.ffn[1](up(x))
+        # the tanh GELU in the GEMM epilogue (hipBLASLt/cuBLASLt): the hidden activations are written once
+        with comfy.ops.CastBiasWeightContext(up, x, offloadable=True) as (weight, bias):
+            return torch._addmm_activation(bias, x.flatten(0, 1), weight.t(), use_gelu=True).unflatten(0, x.shape[:2])
+
     def forward(self, x, context_kv, time_modulation, freqs, token_shape, cache, topk, write_cache):
         shift_msa, scale_msa, gate_msa, shift_mlp, scale_mlp, gate_mlp = (comfy.ops.cast_to_input(self.modulation, time_modulation) + time_modulation).chunk(6, dim=1)
-        x = x + gate_msa * self.self_attn(modulated_norm(x, self.norm1, scale_msa, shift_msa), freqs, token_shape, cache, topk, write_cache)
+        x = torch.addcmul(x, self.self_attn(modulate(x, self.norm1, scale_msa, shift_msa), freqs, token_shape, cache, topk, write_cache), gate_msa)
         x = x + self.cross_attn(self.norm3(x), context_kv)
-        return x + gate_mlp * self.ffn(modulated_norm(x, self.norm2, scale_mlp, shift_mlp))
+        return torch.addcmul(x, self.ffn[2](self._ffn_hidden(modulate(x, self.norm2, scale_mlp, shift_mlp))), gate_mlp)
 
 
 class OutputHead(nn.Module):
@@ -38,4 +51,4 @@ class OutputHead(nn.Module):
 
     def forward(self, x, timestep_embedding):
         shift, scale = (comfy.ops.cast_to_input(self.modulation, timestep_embedding) + timestep_embedding[:, None]).chunk(2, dim=1)
-        return self.proj(modulated_norm(x, self.norm, scale, shift))
+        return self.proj(modulate(x, self.norm, scale, shift))

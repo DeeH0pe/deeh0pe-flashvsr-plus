@@ -19,23 +19,23 @@ It includes a Triton sparse attention kernel with RDNA4 tuning, and ComfyUI hand
 
 ## Changelog
 
+### 1.0.6
+
+- 🗑️ Remove `cache_text_context`: the text K/V are always computed once per run.
+
 ### 1.0.5
 
 - 🐛 Fix Save Video failing on odd output sizes such as x2.5.
 - 🐛 Fix the previous decoded chunk staying in VRAM while the next one decodes.
-- 🐛 Fix the DiT K/V cache spilling into shared GPU memory at large output sizes.
+- 🐛 Fix the DiT K/V cache spilling into shared GPU memory on large videos.
 - 🐛 Fix too large DiT tiles filling the RAM: the run stops with a dit_tile_size that fits.
-- 🐛 Fix later DiT tiles keeping less K/V cache in RAM and spilling into shared GPU memory.
 - 🐛 Fix the DiT progress bar reaching 100% while the GPU still runs the DiT.
 - ✨ Add `resize_factor` to downscale the input before upscaling, saves VRAM on large videos.
 - ✨ Add `trim_video` to the example workflow to upscale only a part of the video.
 - ✨ Add a decoding progress bar to the node and the console, it restarts after the DiT.
-- ⚡ Update the Tiny Decoder: with Triton, bias, residual and ReLU run in one fused pass.
+- ⚡ Update the Tiny Decoder: fused Triton pass, skips most of the padding.
 - ⚡ Update CPU/GPU frame copies to run while the GPU works instead of stalling it.
-- ⚡ Update the DiT: fewer copies in the sparse attention, fused FFN step with bf16 weights.
-- ⚡ Update the decoder to skip most of the padding on sizes off the 128 px grid.
-- ⚡ Update tiled DiT runs to compute the text K/V once instead of for every tile.
-- ⚡ Update the DiT: with Triton, Q/K norm and RoPE run in one fused pass.
+- ⚡ Update the DiT: fewer copies, fused attention and FFN steps, shared text K/V.
 - ⚡ Info: about 10% faster decoding, about 7% faster DiT with bf16, about 9% faster overall.
 
 ### 1.0.4
@@ -133,7 +133,6 @@ With `--models-directory`, add the `FlashVSR_Plus` folder as a second argument; 
 | `seed` | `1` | Noise seed. |
 | `dit_tiled` / `dit_tile_size` / `dit_overlap` | off / 128 / 24 | DiT spatial tiles, in input pixels. Lowers quality, use only as a last resort. |
 | `vae_tiled` / `vae_tile_size` / `vae_overlap` | off / 128 / 24 | Decoder spatial tiles, in input pixels. |
-| `cache_text_context` | on | Computes the text K/V once per run. |
 | `resize_factor` | `1.0` | Downscales the input first (area), e.g. `0.5` for 1080p. `scale` and tile sizes apply to the result. |
 
 An example workflow is in `example_workflows/` and appears in ComfyUI under Templates. Its Trim Video box upscales only a part of the video: turn on `trim_video` and set `trim_start_time` and `duration` in seconds (`0` = to the end).

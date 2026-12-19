@@ -252,10 +252,10 @@ def _pin(tensor):
     return comfy.model_management.pin_memory(tensor, evict_active=False)
 
 
-def _denoise(dit_patcher, lq, timeline, noise, prompt, cache_text_context, step, device, dtype, ram_share, context_kv=None):
+def _denoise(dit_patcher, lq, timeline, noise, context_kv, step, device, dtype, ram_share):
     """One-step stream denoise of one LQ tile, returns the latents on the CPU.
     timeline maps every model frame to its frame in lq, ram_share is the RAM its K/V caches may take.
-    context_kv is the text K/V the tiles of a run share, None computes it here."""
+    context_kv is the text K/V the tiles of a run share."""
     dit = dit_patcher.model
     batch = lq.shape[0]
     chunks = noise.shape[2] // CHUNK_LATENTS
@@ -263,9 +263,6 @@ def _denoise(dit_patcher, lq, timeline, noise, prompt, cache_text_context, step,
     windows = (lq.shape[-2] // INPUT_MULTIPLE) * (lq.shape[-1] // INPUT_MULTIPLE)
     topk = int(windows * windows * 2.5) - 1
     timestep = torch.full((batch,), 1000, device=device, dtype=dtype)
-    context = prompt.to(device, dtype).expand(batch, -1, -1)
-    if cache_text_context and context_kv is None:
-        context_kv = dit.context_kv(context)
     lq_state = [None, None]
     dit.LQ_proj_in.stream_forward(lq.gather(timeline[:1]), lq_state)
     caches = _kv_caches(dit_patcher, batch, lq.shape[-2], lq.shape[-1], device, dtype, ram_share)
@@ -280,7 +277,7 @@ def _denoise(dit_patcher, lq, timeline, noise, prompt, cache_text_context, step,
         for i in range(chunks):
             conditions = dit.LQ_proj_in.stream_forward(lq.gather(timeline[1 + i * CHUNK_FRAMES:1 + (i + 1) * CHUNK_FRAMES]), lq_state)
             x = noise[i].to(device, dtype, non_blocking=non_blocking)
-            prediction = dit.forward_stream(x, timestep, context_kv if cache_text_context else dit.context_kv(context), conditions, i, caches, topk,
+            prediction = dit.forward_stream(x, timestep, context_kv, conditions, i, caches, topk,
                                             write_cache=i < chunks - 1, prefetch=dit_patcher.is_dynamic())
             out[i].copy_(x - prediction, non_blocking=non_blocking)
             if not gpu:
@@ -361,7 +358,6 @@ class FlashVSRPlusUpscale(io.ComfyNode):
                 io.Boolean.Input("vae_tiled", default=False, tooltip="Decode spatial tiles of the latent and blend the images."),
                 io.Int.Input("vae_tile_size", default=128, min=32, max=2048, step=16, tooltip="Decoder tile size in input pixels."),
                 io.Int.Input("vae_overlap", default=24, min=0, max=512, step=8, tooltip="Overlap between decoder tiles in input pixels."),
-                io.Boolean.Input("cache_text_context", default=True, tooltip="Compute the cross-attention keys/values of the fixed text prompt once per run instead of for every chunk."),
                 io.Float.Input("resize_factor", default=1.0, min=0.1, max=1.0, step=0.1, optional=True,
                                tooltip="Downscale the input frames (area) before upscaling, e.g. 0.5 for 1080p videos to save VRAM. scale and the tile sizes apply to the downscaled frames."),
             ],
@@ -370,7 +366,7 @@ class FlashVSRPlusUpscale(io.ComfyNode):
 
     @classmethod
     def execute(cls, pipe, images, scale, temporal_compression, color_correction, seed, dit_tiled=False, dit_tile_size=128, dit_overlap=24,
-                vae_tiled=False, vae_tile_size=128, vae_overlap=24, cache_text_context=True, resize_factor=1.0) -> io.NodeOutput:
+                vae_tiled=False, vae_tile_size=128, vae_overlap=24, resize_factor=1.0) -> io.NodeOutput:
         if images.shape[0] == 0:
             raise ValueError("FlashVSR+ needs at least one input frame")
         downscale_info = "off"
@@ -429,8 +425,7 @@ class FlashVSRPlusUpscale(io.ComfyNode):
         vae_tiles = _latent_tiles(dec_h, dec_w, vae_tile_size * scale / down, vae_overlap) if vae_tiled else [(0, 0, dec_w, dec_h)]
 
         logging.info(f"FlashVSR+: {pipe['mode']} ({pipe['weights']}), {frames} frames {width}x{height} -> {out_w}x{out_h} (x{scale:g}), "
-                     f"temporal_compression {temporal_compression}, seed {seed}, color correction {'on' if color_correction else 'off'}, "
-                     f"text K/V cache {'on' if cache_text_context else 'off'}")
+                     f"temporal_compression {temporal_compression}, seed {seed}, color correction {'on' if color_correction else 'off'}")
         logging.info(f"FlashVSR+: input downscale {downscale_info}")
         logging.info(f"FlashVSR+: DiT tiling {_tiling_info(dit_tiled, dit_tiles, down, dit_overlap)}")
         logging.info(f"FlashVSR+: VAE tiling {_tiling_info(vae_tiled, vae_tiles, down, vae_overlap)}")
@@ -464,9 +459,9 @@ class FlashVSRPlusUpscale(io.ComfyNode):
         async_copies = _async_copies(device) and comfy.model_management.is_device_cpu(comfy.model_management.intermediate_device())
         pinned = [images] if async_copies and _pin(images) else []
         try:
-            context_kv = pipe["dit"].model.context_kv(pipe["prompt"].unsqueeze(0).to(device, dtype)) if cache_text_context and len(dit_tiles) > 1 else None
+            context_kv = pipe["dit"].model.context_kv(pipe["prompt"].unsqueeze(0).to(device, dtype))
             for x1, y1, x2, y2 in dit_tiles:
-                tile = _denoise(pipe["dit"], lq.crop(slice(y1 * down, y2 * down), slice(x1 * down, x2 * down)), timeline, noise[..., y1:y2, x1:x2], pipe["prompt"], cache_text_context, step, device, dtype, ram_share, context_kv)
+                tile = _denoise(pipe["dit"], lq.crop(slice(y1 * down, y2 * down), slice(x1 * down, x2 * down)), timeline, noise[..., y1:y2, x1:x2], context_kv, step, device, dtype, ram_share)
                 latents[..., y1:y2, x1:x2] += tile.float() * mask
                 weight[y1:y2, x1:x2] += mask
             latents = (latents / weight)[:, :, :decoded_latents].to(decoder_dtype)

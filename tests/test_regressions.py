@@ -83,7 +83,7 @@ def test_int8_message_command_reads_the_models_folder(nodes, monkeypatch, tmp_pa
 
 
 def test_rgba_input(nodes, monkeypatch):
-    def fake_denoise(dit_patcher, lq, timeline, noise, prompt, cache_text_context, step, device, dtype, ram_share, context_kv):
+    def fake_denoise(dit_patcher, lq, timeline, noise, context_kv, step, device, dtype, ram_share):
         assert lq.shape[1] == 3
         return torch.zeros(noise.shape, dtype=dtype)
 
@@ -95,7 +95,7 @@ def test_rgba_input(nodes, monkeypatch):
     monkeypatch.setattr(comfy.model_management, "load_models_gpu", lambda *args, **kwargs: None)
     monkeypatch.setattr(nodes, "_denoise", fake_denoise)
     monkeypatch.setattr(nodes, "_decode", fake_decode)
-    pipe = {"mode": "turbo", "weights": "bf16", "dit": SimpleNamespace(model=None), "decoder": SimpleNamespace(model=None),
+    pipe = {"mode": "turbo", "weights": "bf16", "dit": SimpleNamespace(model=SimpleNamespace(context_kv=lambda context: None)), "decoder": SimpleNamespace(model=None),
             "prompt": torch.zeros(1, 4096), "dtype": torch.bfloat16, "lq_dtype": torch.float16, "decoder_dtype": torch.float32}
     images = torch.rand(3, 8, 8, 4)
     out = nodes.FlashVSRPlusUpscale.execute(pipe, images, 1.0, "4", True, 1).result[0]
@@ -113,13 +113,13 @@ class LQDecoder:
 @pytest.mark.parametrize("vae_tiled", [False, True])
 @pytest.mark.parametrize("compression", ["1", "2", "4"])
 def test_output_frames_follow_input(nodes, monkeypatch, compression, vae_tiled):
-    def fake_denoise(dit_patcher, lq, timeline, noise, prompt, cache_text_context, step, device, dtype, ram_share, context_kv):
+    def fake_denoise(dit_patcher, lq, timeline, noise, context_kv, step, device, dtype, ram_share):
         return torch.zeros(noise.shape, dtype=dtype)
 
     monkeypatch.setattr(comfy.model_management, "get_torch_device", lambda: torch.device("cpu"))
     monkeypatch.setattr(comfy.model_management, "load_models_gpu", lambda *args, **kwargs: None)
     monkeypatch.setattr(nodes, "_denoise", fake_denoise)
-    pipe = {"mode": "turbo", "weights": "bf16", "dit": SimpleNamespace(model=None), "decoder": SimpleNamespace(model=LQDecoder()),
+    pipe = {"mode": "turbo", "weights": "bf16", "dit": SimpleNamespace(model=SimpleNamespace(context_kv=lambda context: None)), "decoder": SimpleNamespace(model=LQDecoder()),
             "prompt": torch.zeros(1, 4096), "dtype": torch.bfloat16, "lq_dtype": torch.float16, "decoder_dtype": torch.float32}
     images = torch.rand(23, 8, 8, 3)
     out = nodes.FlashVSRPlusUpscale.execute(pipe, images, 1.0, compression, False, 1, False, 128, 24, vae_tiled, 32, 8).result[0]
@@ -132,7 +132,7 @@ def test_output_size_is_even(nodes, monkeypatch):
     monkeypatch.setattr(comfy.model_management, "get_torch_device", lambda: torch.device("cpu"))
     monkeypatch.setattr(comfy.model_management, "load_models_gpu", lambda *args, **kwargs: None)
     monkeypatch.setattr(nodes, "_denoise", lambda dit_patcher, lq, timeline, noise, *args: torch.zeros(noise.shape))
-    pipe = {"mode": "turbo", "weights": "bf16", "dit": SimpleNamespace(model=None), "decoder": SimpleNamespace(model=LQDecoder()),
+    pipe = {"mode": "turbo", "weights": "bf16", "dit": SimpleNamespace(model=SimpleNamespace(context_kv=lambda context: None)), "decoder": SimpleNamespace(model=LQDecoder()),
             "prompt": torch.zeros(1, 4096), "dtype": torch.bfloat16, "lq_dtype": torch.float16, "decoder_dtype": torch.float32}
     out = nodes.FlashVSRPlusUpscale.execute(pipe, torch.rand(5, 7, 9, 3), 1.0, "4", False, 1).result[0]
     assert out.shape == (5, 8, 10, 3)
@@ -144,7 +144,7 @@ def lq_upscale(nodes, monkeypatch):
     monkeypatch.setattr(comfy.model_management, "get_torch_device", lambda: torch.device("cpu"))
     monkeypatch.setattr(comfy.model_management, "load_models_gpu", lambda *args, **kwargs: None)
     monkeypatch.setattr(nodes, "_denoise", lambda dit_patcher, lq, timeline, noise, *args: torch.zeros(noise.shape))
-    pipe = {"mode": "turbo", "weights": "bf16", "dit": SimpleNamespace(model=None), "decoder": SimpleNamespace(model=LQDecoder()),
+    pipe = {"mode": "turbo", "weights": "bf16", "dit": SimpleNamespace(model=SimpleNamespace(context_kv=lambda context: None)), "decoder": SimpleNamespace(model=LQDecoder()),
             "prompt": torch.zeros(1, 4096), "dtype": torch.bfloat16, "lq_dtype": torch.float16, "decoder_dtype": torch.float32}
     return lambda images, **kwargs: nodes.FlashVSRPlusUpscale.execute(pipe, images, 1.0, "4", False, 1, **kwargs).result[0]
 
@@ -229,7 +229,7 @@ def test_example_workflow_trims_the_video():
 
 
 def test_vae_mask_matches_tile_overlap(nodes, monkeypatch):
-    def fake_denoise(dit_patcher, lq, timeline, noise, prompt, cache_text_context, step, device, dtype, ram_share, context_kv):
+    def fake_denoise(dit_patcher, lq, timeline, noise, context_kv, step, device, dtype, ram_share):
         return torch.zeros(noise.shape, dtype=dtype)
 
     overlaps = []
@@ -243,7 +243,7 @@ def test_vae_mask_matches_tile_overlap(nodes, monkeypatch):
     monkeypatch.setattr(comfy.model_management, "load_models_gpu", lambda *args, **kwargs: None)
     monkeypatch.setattr(nodes, "_denoise", fake_denoise)
     monkeypatch.setattr(nodes, "create_feather_mask", record_mask)
-    pipe = {"mode": "turbo", "weights": "bf16", "dit": SimpleNamespace(model=None), "decoder": SimpleNamespace(model=LQDecoder()),
+    pipe = {"mode": "turbo", "weights": "bf16", "dit": SimpleNamespace(model=SimpleNamespace(context_kv=lambda context: None)), "decoder": SimpleNamespace(model=LQDecoder()),
             "prompt": torch.zeros(1, 4096), "dtype": torch.bfloat16, "lq_dtype": torch.float16, "decoder_dtype": torch.float32}
     images = torch.rand(5, 64, 64, 3)
     # scale 1.5: 64 px tiles -> 12 latents, overlap 24 px -> 36 output px -> 4 latents = 32 px
@@ -261,13 +261,13 @@ def test_padding_latents_are_not_decoded(nodes, monkeypatch, frames, compression
             decoded.append(latents.shape[2])
             return super().__call__(latents, cond, mem)
 
-    def fake_denoise(dit_patcher, lq, timeline, noise, prompt, cache_text_context, step, device, dtype, ram_share, context_kv):
+    def fake_denoise(dit_patcher, lq, timeline, noise, context_kv, step, device, dtype, ram_share):
         return torch.zeros(noise.shape, dtype=dtype)
 
     monkeypatch.setattr(comfy.model_management, "get_torch_device", lambda: torch.device("cpu"))
     monkeypatch.setattr(comfy.model_management, "load_models_gpu", lambda *args, **kwargs: None)
     monkeypatch.setattr(nodes, "_denoise", fake_denoise)
-    pipe = {"mode": "turbo", "weights": "bf16", "dit": SimpleNamespace(model=None), "decoder": SimpleNamespace(model=CountingDecoder()),
+    pipe = {"mode": "turbo", "weights": "bf16", "dit": SimpleNamespace(model=SimpleNamespace(context_kv=lambda context: None)), "decoder": SimpleNamespace(model=CountingDecoder()),
             "prompt": torch.zeros(1, 4096), "dtype": torch.bfloat16, "lq_dtype": torch.float16, "decoder_dtype": torch.float32}
     images = torch.rand(frames, 8, 8, 3)
     out = nodes.FlashVSRPlusUpscale.execute(pipe, images, 1.0, compression, False, 1).result[0]
@@ -289,7 +289,7 @@ def test_decoder_skips_the_spatial_padding(nodes, monkeypatch, vae_tiled):
     monkeypatch.setattr(comfy.model_management, "get_torch_device", lambda: torch.device("cpu"))
     monkeypatch.setattr(comfy.model_management, "load_models_gpu", lambda *args, **kwargs: None)
     monkeypatch.setattr(nodes, "_denoise", lambda dit_patcher, lq, timeline, noise, *args: torch.zeros(noise.shape))
-    pipe = {"mode": "turbo", "weights": "bf16", "dit": SimpleNamespace(model=None), "decoder": SimpleNamespace(model=ShapeDecoder()),
+    pipe = {"mode": "turbo", "weights": "bf16", "dit": SimpleNamespace(model=SimpleNamespace(context_kv=lambda context: None)), "decoder": SimpleNamespace(model=ShapeDecoder()),
             "prompt": torch.zeros(1, 4096), "dtype": torch.bfloat16, "lq_dtype": torch.float16, "decoder_dtype": torch.float32}
     images = torch.rand(1, 72, 136, 3)
     out = nodes.FlashVSRPlusUpscale.execute(pipe, images, 1.0, "4", False, 1, vae_tiled=vae_tiled, vae_tile_size=64, vae_overlap=16).result[0]
@@ -307,13 +307,13 @@ def test_decoded_chunks_are_released(nodes, monkeypatch):
             alive.append(sum(type(t) is torch.Tensor and t is not cond and t.shape in ((1, 3, 16, 24, 24), (3, 16, 8, 8)) for t in gc.get_objects()))
             return super().__call__(latents, cond, mem)
 
-    def fake_denoise(dit_patcher, lq, timeline, noise, prompt, cache_text_context, step, device, dtype, ram_share, context_kv):
+    def fake_denoise(dit_patcher, lq, timeline, noise, context_kv, step, device, dtype, ram_share):
         return torch.zeros(noise.shape, dtype=dtype)
 
     monkeypatch.setattr(comfy.model_management, "get_torch_device", lambda: torch.device("cpu"))
     monkeypatch.setattr(comfy.model_management, "load_models_gpu", lambda *args, **kwargs: None)
     monkeypatch.setattr(nodes, "_denoise", fake_denoise)
-    pipe = {"mode": "turbo", "weights": "bf16", "dit": SimpleNamespace(model=None), "decoder": SimpleNamespace(model=TrackingDecoder()),
+    pipe = {"mode": "turbo", "weights": "bf16", "dit": SimpleNamespace(model=SimpleNamespace(context_kv=lambda context: None)), "decoder": SimpleNamespace(model=TrackingDecoder()),
             "prompt": torch.zeros(1, 4096), "dtype": torch.bfloat16, "lq_dtype": torch.float16, "decoder_dtype": torch.float32}
     nodes.FlashVSRPlusUpscale.execute(pipe, torch.rand(45, 8, 8, 3), 1.0, "4", False, 1)
     assert alive == [0, 0, 0]
@@ -323,14 +323,14 @@ def test_output_is_allocated_after_the_dit(nodes, monkeypatch):
     # _kv_caches sizes the K/V cache RAM share from the free RAM, an output allocated before the DiT left the caches in VRAM
     alive = []
 
-    def fake_denoise(dit_patcher, lq, timeline, noise, prompt, cache_text_context, step, device, dtype, ram_share, context_kv):
+    def fake_denoise(dit_patcher, lq, timeline, noise, context_kv, step, device, dtype, ram_share):
         alive.append(sum(type(t) is torch.Tensor and t.shape == (45, 16, 16, 3) for t in gc.get_objects()))
         return torch.zeros(noise.shape, dtype=dtype)
 
     monkeypatch.setattr(comfy.model_management, "get_torch_device", lambda: torch.device("cpu"))
     monkeypatch.setattr(comfy.model_management, "load_models_gpu", lambda *args, **kwargs: None)
     monkeypatch.setattr(nodes, "_denoise", fake_denoise)
-    pipe = {"mode": "turbo", "weights": "bf16", "dit": SimpleNamespace(model=None), "decoder": SimpleNamespace(model=LQDecoder()),
+    pipe = {"mode": "turbo", "weights": "bf16", "dit": SimpleNamespace(model=SimpleNamespace(context_kv=lambda context: None)), "decoder": SimpleNamespace(model=LQDecoder()),
             "prompt": torch.zeros(1, 4096), "dtype": torch.bfloat16, "lq_dtype": torch.float16, "decoder_dtype": torch.float32}
     nodes.FlashVSRPlusUpscale.execute(pipe, torch.rand(45, 8, 8, 3), 2.0, "4", False, 1)
     assert alive == [0]
@@ -341,13 +341,13 @@ def test_output_is_allocated_after_the_dit(nodes, monkeypatch):
 def test_decoder_memory_covers_dtype(nodes, monkeypatch, decoder_dtype, measured):
     required = []
 
-    def fake_denoise(dit_patcher, lq, timeline, noise, prompt, cache_text_context, step, device, dtype, ram_share, context_kv):
+    def fake_denoise(dit_patcher, lq, timeline, noise, context_kv, step, device, dtype, ram_share):
         return torch.zeros(noise.shape, dtype=dtype)
 
     monkeypatch.setattr(comfy.model_management, "get_torch_device", lambda: torch.device("cpu"))
     monkeypatch.setattr(comfy.model_management, "load_models_gpu", lambda models, memory_required, **kwargs: required.append(memory_required))
     monkeypatch.setattr(nodes, "_denoise", fake_denoise)
-    pipe = {"mode": "turbo", "weights": "bf16", "dit": SimpleNamespace(model=None), "decoder": SimpleNamespace(model=LQDecoder()),
+    pipe = {"mode": "turbo", "weights": "bf16", "dit": SimpleNamespace(model=SimpleNamespace(context_kv=lambda context: None)), "decoder": SimpleNamespace(model=LQDecoder()),
             "prompt": torch.zeros(1, 4096), "dtype": torch.bfloat16, "lq_dtype": torch.float16, "decoder_dtype": decoder_dtype}
     nodes.FlashVSRPlusUpscale.execute(pipe, torch.rand(1, 128, 128, 3), 1.0, "4", False, 1)
     assert required[-1] >= 128 * 128 * measured
@@ -378,7 +378,7 @@ def denoise_tiny(nodes, monkeypatch, device, turbo=False, chunks=4, step=lambda:
     frames = 1 + chunks * nodes.CHUNK_FRAMES
     noise = torch.randn(1, 16, chunks * nodes.CHUNK_LATENTS, 32, 32, generator=generator)
     with torch.inference_mode():
-        return nodes._denoise(patcher, nodes._LQFrames(torch.zeros(1, 64, 64, 3), (256, 256, 0, 0), device, dtype), [0] * frames, noise, torch.randn(1, 8, 32, generator=generator), True, step, device, dtype, nodes._cache_ram(device))
+        return nodes._denoise(patcher, nodes._LQFrames(torch.zeros(1, 64, 64, 3), (256, 256, 0, 0), device, dtype), [0] * frames, noise, dit.context_kv(torch.randn(1, 8, 32, generator=generator).to(device, dtype)), step, device, dtype, nodes._cache_ram(device))
 
 
 # K and V of one temporal window (2 latent frames) of the tiny DiT in float32
@@ -622,7 +622,7 @@ def test_color_correction_keeps_detail_of_generated(nodes):
 @pytest.mark.parametrize("axis", [0, 1])
 def test_tile_blend_reaches_frame_edges(nodes, monkeypatch, axis):
     """Tiles that only differ along one axis have to blend the same way everywhere along the other one."""
-    def fake_denoise(dit_patcher, lq, timeline, noise, prompt, cache_text_context, step, device, dtype, ram_share, context_kv):
+    def fake_denoise(dit_patcher, lq, timeline, noise, context_kv, step, device, dtype, ram_share):
         return torch.zeros(noise.shape, dtype=dtype)
 
     def fake_decode(decoder, latents, lq, timeline, repeat, device, dtype):
@@ -632,7 +632,7 @@ def test_tile_blend_reaches_frame_edges(nodes, monkeypatch, axis):
     monkeypatch.setattr(comfy.model_management, "load_models_gpu", lambda *args, **kwargs: None)
     monkeypatch.setattr(nodes, "_denoise", fake_denoise)
     monkeypatch.setattr(nodes, "_decode", fake_decode)
-    pipe = {"mode": "turbo", "weights": "bf16", "dit": SimpleNamespace(model=None), "decoder": SimpleNamespace(model=None),
+    pipe = {"mode": "turbo", "weights": "bf16", "dit": SimpleNamespace(model=SimpleNamespace(context_kv=lambda context: None)), "decoder": SimpleNamespace(model=None),
             "prompt": torch.zeros(1, 4096), "dtype": torch.bfloat16, "lq_dtype": torch.float16, "decoder_dtype": torch.float32}
     out = nodes.FlashVSRPlusUpscale.execute(pipe, torch.rand(1, 64, 64, 3), 4.0, "4", False, 1, vae_tiled=True, vae_tile_size=32, vae_overlap=8).result[0]
     lines = out[0, :, :, 0].movedim(axis, 1)
@@ -647,14 +647,14 @@ def test_feather_ramp_spans_overlap_on_thin_tiles(nodes):
 
 
 def test_empty_image_batch_is_rejected_before_loading(nodes, monkeypatch):
-    def fake_denoise(dit_patcher, lq, timeline, noise, prompt, cache_text_context, step, device, dtype, ram_share, context_kv):
+    def fake_denoise(dit_patcher, lq, timeline, noise, context_kv, step, device, dtype, ram_share):
         return torch.zeros(noise.shape, dtype=dtype)
 
     loaded = []
     monkeypatch.setattr(comfy.model_management, "get_torch_device", lambda: torch.device("cpu"))
     monkeypatch.setattr(comfy.model_management, "load_models_gpu", lambda *args, **kwargs: loaded.append(args))
     monkeypatch.setattr(nodes, "_denoise", fake_denoise)
-    pipe = {"mode": "turbo", "weights": "bf16", "dit": SimpleNamespace(model=None), "decoder": SimpleNamespace(model=LQDecoder()),
+    pipe = {"mode": "turbo", "weights": "bf16", "dit": SimpleNamespace(model=SimpleNamespace(context_kv=lambda context: None)), "decoder": SimpleNamespace(model=LQDecoder()),
             "prompt": torch.zeros(1, 4096), "dtype": torch.bfloat16, "lq_dtype": torch.float16, "decoder_dtype": torch.float32}
     with pytest.raises(ValueError, match="frame"):
         nodes.FlashVSRPlusUpscale.execute(pipe, torch.zeros(0, 8, 8, 3), 1.0, "4", False, 1)
@@ -709,7 +709,7 @@ def test_int8_file_without_a_linear_weight(nodes):
 
 
 def test_color_correction_can_be_cancelled(nodes, monkeypatch):
-    def fake_denoise(dit_patcher, lq, timeline, noise, prompt, cache_text_context, step, device, dtype, ram_share, context_kv):
+    def fake_denoise(dit_patcher, lq, timeline, noise, context_kv, step, device, dtype, ram_share):
         return torch.zeros(noise.shape, dtype=dtype)
 
     def fake_decode(decoder, latents, lq, timeline, repeat, device, dtype):
@@ -727,7 +727,7 @@ def test_color_correction_can_be_cancelled(nodes, monkeypatch):
     monkeypatch.setattr(nodes, "_denoise", fake_denoise)
     monkeypatch.setattr(nodes, "_decode", fake_decode)
     monkeypatch.setattr(nodes, "wavelet_color_correction", cancel_in_first_frame)
-    pipe = {"mode": "turbo", "weights": "bf16", "dit": SimpleNamespace(model=None), "decoder": SimpleNamespace(model=None),
+    pipe = {"mode": "turbo", "weights": "bf16", "dit": SimpleNamespace(model=SimpleNamespace(context_kv=lambda context: None)), "decoder": SimpleNamespace(model=None),
             "prompt": torch.zeros(1, 4096), "dtype": torch.bfloat16, "lq_dtype": torch.float16, "decoder_dtype": torch.float32}
     try:
         with pytest.raises(comfy.model_management.InterruptProcessingException):
@@ -830,8 +830,8 @@ def test_every_dit_tile_gets_the_first_tiles_ram_share(nodes, monkeypatch):
     placements = []
 
     def denoise(dit_patcher, lq, timeline, noise, *args):
-        device, dtype = args[3], args[4]
-        placements.append([cache.offload for cache in nodes._kv_caches(dit_patcher, 1, lq.shape[-2], lq.shape[-1], device, dtype, args[5])])
+        _, _, device, dtype, ram_share = args
+        placements.append([cache.offload for cache in nodes._kv_caches(dit_patcher, 1, lq.shape[-2], lq.shape[-1], device, dtype, ram_share)])
         share["bytes"] = 16 << 30
         if len(placements) == 2:
             raise Built
@@ -844,15 +844,14 @@ def test_every_dit_tile_gets_the_first_tiles_ram_share(nodes, monkeypatch):
     assert placements[1] == placements[0]
 
 
-@pytest.mark.parametrize("cache_text_context", [True, False])
-def test_dit_tiles_share_the_text_kv(nodes, monkeypatch, cache_text_context):
+def test_dit_tiles_share_the_text_kv(nodes, monkeypatch):
     computed, received = [], []
 
     def context_kv(context):
         computed.append(context)
         return computed
 
-    def fake_denoise(dit_patcher, lq, timeline, noise, prompt, cache_text_context, step, device, dtype, ram_share, context_kv):
+    def fake_denoise(dit_patcher, lq, timeline, noise, context_kv, step, device, dtype, ram_share):
         received.append(context_kv)
         return torch.zeros(noise.shape, dtype=dtype)
 
@@ -861,10 +860,10 @@ def test_dit_tiles_share_the_text_kv(nodes, monkeypatch, cache_text_context):
     monkeypatch.setattr(nodes, "_denoise", fake_denoise)
     pipe = {"mode": "turbo", "weights": "bf16", "dit": SimpleNamespace(model=SimpleNamespace(context_kv=context_kv)), "decoder": SimpleNamespace(model=LQDecoder()),
             "prompt": torch.zeros(512, 8), "dtype": torch.bfloat16, "lq_dtype": torch.float16, "decoder_dtype": torch.float32}
-    nodes.FlashVSRPlusUpscale.execute(pipe, torch.rand(1, 128, 256, 3), 1.0, "4", False, 1, dit_tiled=True, cache_text_context=cache_text_context)
+    nodes.FlashVSRPlusUpscale.execute(pipe, torch.rand(1, 128, 256, 3), 1.0, "4", False, 1, dit_tiled=True)
     assert len(received) > 1
-    assert [context.shape for context in computed] == ([(1, 512, 8)] if cache_text_context else [])
-    assert all(kv is (computed if cache_text_context else None) for kv in received)
+    assert [context.shape for context in computed] == [(1, 512, 8)]
+    assert all(kv is computed for kv in received)
 
 
 def test_progress_counts_decoded_chunks(nodes, monkeypatch):
@@ -884,7 +883,7 @@ def test_progress_counts_decoded_chunks(nodes, monkeypatch):
             assert total == self.total
             progress.append((value, total))
 
-    def fake_denoise(dit_patcher, lq, timeline, noise, prompt, cache_text_context, step, device, dtype, ram_share, context_kv):
+    def fake_denoise(dit_patcher, lq, timeline, noise, context_kv, step, device, dtype, ram_share):
         for _ in range(noise.shape[2] // nodes.CHUNK_LATENTS):
             step()
         return torch.zeros(noise.shape, dtype=dtype)
@@ -893,7 +892,7 @@ def test_progress_counts_decoded_chunks(nodes, monkeypatch):
     monkeypatch.setattr(comfy.model_management, "load_models_gpu", lambda *args, **kwargs: None)
     monkeypatch.setattr(comfy.utils, "ProgressBar", RecordingBar)
     monkeypatch.setattr(nodes, "_denoise", fake_denoise)
-    pipe = {"mode": "turbo", "weights": "bf16", "dit": SimpleNamespace(model=None), "decoder": SimpleNamespace(model=CountingDecoder()),
+    pipe = {"mode": "turbo", "weights": "bf16", "dit": SimpleNamespace(model=SimpleNamespace(context_kv=lambda context: None)), "decoder": SimpleNamespace(model=CountingDecoder()),
             "prompt": torch.zeros(1, 4096), "dtype": torch.bfloat16, "lq_dtype": torch.float16, "decoder_dtype": torch.float32}
     # 64 px output padded to 128: the VAE tiles past the frame only cover padding and are not decoded
     nodes.FlashVSRPlusUpscale.execute(pipe, torch.rand(23, 64, 64, 3), 1.0, "4", False, 1, vae_tiled=True, vae_tile_size=32, vae_overlap=8)
